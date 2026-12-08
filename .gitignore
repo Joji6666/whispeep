@@ -1,0 +1,19 @@
+# Xcode
+build/
+DerivedData/
+.build/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+
+# macOS
+.DS_Store
+
+# SPM
+.swiftpm/
+Package.resolved.bak
+
+# Local scratch
+*.log
+Docs/screenshots/*.tmp
