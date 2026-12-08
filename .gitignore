@@ -17,3 +17,6 @@ Package.resolved.bak
 # Local scratch
 *.log
 Docs/screenshots/*.tmp
+
+# Workspace tooling data
+.workbuddy-ai/
