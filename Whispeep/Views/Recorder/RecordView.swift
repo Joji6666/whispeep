@@ -11,20 +11,42 @@ struct RecordView: View {
     @State private var errorMessage: String?
     @State private var startedAt = Date()
 
+    /// Smoothed microphone level, 0...1. Drives the orb and the chick.
+    @State private var level: Double = 0
+    @State private var captions: [CaptionLine] = []
+    @State private var pulse = false
+
+    #if DEBUG
+    @State private var demoActive = false
+    @State private var demoElapsed: TimeInterval = 0
+    #endif
+
     var onFinish: (UUID) -> Void
+
+    // MARK: - Body
 
     var body: some View {
         ZStack {
-            Ink.paper.ignoresSafeArea()
+            backdrop
 
             VStack(spacing: 0) {
                 topBar
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 8)
 
-                timerBlock
+                ListeningStage(level: level, isListening: isLive, isPaused: isPausedNow)
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 10)
+
+                statusPill
+
+                Spacer(minLength: 18)
+
+                if isLive {
+                    ticker
+                } else {
+                    idleHint
+                }
 
                 if let errorMessage {
                     Text(errorMessage)
@@ -32,39 +54,49 @@ struct RecordView: View {
                         .foregroundStyle(Ink.danger)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
-                        .padding(.bottom, 16)
+                        .padding(.top, 14)
                 }
 
+                Spacer(minLength: 18)
+
                 controls
-                    .padding(.bottom, 34)
+                    .padding(.bottom, 30)
             }
+            .padding(.top, 44)
         }
-        .interactiveDismissDisabled(recorder.isRecording)
+        .interactiveDismissDisabled(isLive)
         .task {
             startedAt = Date()
             if !models.isReady { models.refresh() }
+            #if DEBUG
+            await runDemoIfRequested()
+            #endif
+        }
+        .onChange(of: recorder.levels) { _, newLevels in
+            updateLevel(newLevels)
         }
         .onDisappear {
             if recorder.isRecording { recorder.cancel() }
         }
     }
 
-    // MARK: - Sections
+    // MARK: - Chrome
+
+    private var backdrop: some View {
+        AuraBackdrop()
+    }
 
     private var topBar: some View {
         HStack {
             Button {
-                if recorder.isRecording {
-                    recorder.cancel()
-                }
+                if recorder.isRecording { recorder.cancel() }
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Ink.inkSecondary)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Ink.surface))
-                    .overlay(Circle().strokeBorder(Ink.hairline, lineWidth: 1))
+                    .frame(width: 38, height: 38)
+                    .glassPanel(radius: 19, tint: Aura.glassTint.opacity(0.55), interactive: true)
             }
             .buttonStyle(.plain)
 
@@ -77,56 +109,80 @@ struct RecordView: View {
                     .font(WType.label(11.5, weight: .medium))
             }
             .foregroundStyle(Ink.inkSecondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(Ink.surface))
-            .overlay(Capsule().strokeBorder(Ink.hairline, lineWidth: 1))
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+            .glassPanel(radius: 19, tint: Aura.glassTint.opacity(0.50))
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
     }
 
-    private var timerBlock: some View {
-        VStack(spacing: 26) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(recorder.isPaused ? Ink.inkTertiary : Ink.beak)
-                    .frame(width: 7, height: 7)
-                    .opacity(recorder.isPaused ? 1 : 0.9)
-                Text(recorder.isRecording
-                     ? (recorder.isPaused ? "일시정지" : "듣는 중")
-                     : "준비됨")
-                    .font(WType.label(12, weight: .medium))
-                    .foregroundStyle(Ink.inkSecondary)
-            }
+    private var statusPill: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .opacity(pulse && isLive && !isPausedNow ? 0.40 : 1)
+                .animation(
+                    isLive && !isPausedNow
+                        ? .easeInOut(duration: 0.95).repeatForever(autoreverses: true)
+                        : .default,
+                    value: pulse
+                )
+                .onAppear { pulse = true }
 
-            Text(TimeText.clock(recorder.elapsed))
-                .font(WType.numeral(58, weight: .light))
+            Text(statusText)
+                .font(WType.label(12, weight: .medium))
+                .foregroundStyle(Ink.inkSecondary)
+
+            Rectangle()
+                .fill(Ink.hairline)
+                .frame(width: 1, height: 13)
+
+            Text(TimeText.clock(elapsedNow))
+                .font(WType.numeral(19, weight: .medium))
                 .foregroundStyle(Ink.ink)
                 .contentTransition(.numericText())
-                .animation(.easeOut(duration: 0.15), value: Int(recorder.elapsed))
+                .animation(.easeOut(duration: 0.15), value: Int(elapsedNow))
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .glassPanel(radius: 22, tint: Aura.glassTint.opacity(0.55))
+    }
 
-            WaveformView(levels: recorder.levels, color: Ink.accent, barWidth: 3, spacing: 4, maxHeight: 76)
-                .padding(.horizontal, 34)
+    private var ticker: some View {
+        LiveCaptionTicker(
+            lines: captions,
+            isActive: isLive && !isPausedNow,
+            placeholder: isPausedNow ? "일시정지" : "듣는 중"
+        )
+        .padding(.horizontal, 20)
+    }
 
-            Text(recorder.isRecording ? "말이 끝나면 정지 버튼을 눌러 주세요." : "버튼을 누르면 기기 안에서 바로 분석합니다.")
+    private var idleHint: some View {
+        VStack(spacing: 6) {
+            Text("버튼을 누르면 기기 안에서 바로 분석합니다.")
                 .font(WType.caption)
                 .foregroundStyle(Ink.inkTertiary)
+            Text("음성은 서버로 나가지 않아요.")
+                .font(WType.caption)
+                .foregroundStyle(Ink.inkTertiary.opacity(0.7))
         }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
     }
 
     private var controls: some View {
-        HStack(spacing: 26) {
-            if recorder.isRecording {
+        HStack(spacing: 24) {
+            if isLive {
                 Button {
-                    recorder.isPaused ? recorder.resume() : recorder.pause()
+                    togglePause()
                 } label: {
-                    Image(systemName: recorder.isPaused ? "play.fill" : "pause.fill")
+                    Image(systemName: isPausedNow ? "play.fill" : "pause.fill")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Ink.ink)
-                        .frame(width: 56, height: 56)
-                        .background(Circle().fill(Ink.surface))
-                        .overlay(Circle().strokeBorder(Ink.hairline, lineWidth: 1))
+                        .frame(width: 58, height: 58)
+                        .glassPanel(radius: 29, tint: Aura.glassTint.opacity(0.55), interactive: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -135,25 +191,59 @@ struct RecordView: View {
                 ZStack {
                     Circle()
                         .fill(Ink.ink)
-                        .frame(width: 84, height: 84)
-                    if recorder.isRecording {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .frame(width: 86, height: 86)
+
+                    if isLive {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(Ink.paper)
                             .frame(width: 26, height: 26)
                     } else {
                         Circle()
-                            .fill(Ink.beak)
-                            .frame(width: 34, height: 34)
+                            .fill(Ink.chickBeak)
+                            .frame(width: 36, height: 36)
                     }
                 }
-                .shadow(color: Ink.ink.opacity(0.14), radius: 18, y: 8)
+                .shadow(color: Ink.ink.opacity(0.22), radius: 20, y: 10)
             }
             .buttonStyle(.plain)
 
-            if recorder.isRecording {
-                Color.clear.frame(width: 56, height: 56)
+            if isLive {
+                Color.clear.frame(width: 58, height: 58)
             }
         }
+    }
+
+    // MARK: - State
+
+    private var isLive: Bool {
+        #if DEBUG
+        if demoActive { return true }
+        #endif
+        return recorder.isRecording
+    }
+
+    private var isPausedNow: Bool {
+        #if DEBUG
+        if demoActive { return false }
+        #endif
+        return recorder.isPaused
+    }
+
+    private var elapsedNow: TimeInterval {
+        #if DEBUG
+        if demoActive { return demoElapsed }
+        #endif
+        return recorder.elapsed
+    }
+
+    private var statusText: String {
+        guard isLive else { return "준비됨" }
+        return isPausedNow ? "일시정지" : "듣는 중"
+    }
+
+    private var dotColor: Color {
+        guard isLive else { return Ink.inkTertiary }
+        return isPausedNow ? Ink.inkTertiary : Ink.beak
     }
 
     private var languageLabel: String {
@@ -163,17 +253,34 @@ struct RecordView: View {
 
     // MARK: - Actions
 
+    private func updateLevel(_ levels: [Float]) {
+        let peak = levels.suffix(12).max() ?? 0
+        let target = Double(min(max(peak, 0), 1))
+        withAnimation(.easeOut(duration: 0.18)) {
+            level = level * 0.60 + target * 0.40
+        }
+    }
+
     private func primaryAction() {
-        if recorder.isRecording {
+        if isLive {
             finish()
         } else {
             Task { await begin() }
         }
     }
 
+    private func togglePause() {
+        if recorder.isPaused {
+            recorder.resume()
+        } else {
+            recorder.pause()
+        }
+    }
+
     private func begin() async {
         errorMessage = nil
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        captions.removeAll()
         do {
             try await recorder.start()
         } catch {
@@ -182,6 +289,14 @@ struct RecordView: View {
     }
 
     private func finish() {
+        #if DEBUG
+        if demoActive {
+            demoActive = false
+            dismiss()
+            return
+        }
+        #endif
+
         guard let result = recorder.stop() else {
             dismiss()
             return
@@ -201,3 +316,47 @@ struct RecordView: View {
         onFinish(recording.id)
     }
 }
+
+// MARK: - Debug preview
+
+#if DEBUG
+extension RecordView {
+    /// `-recorder-demo` opens the sheet in a fake "listening" state so the layout
+    /// can be checked (and screenshotted) without a microphone.
+    private func runDemoIfRequested() async {
+        guard ProcessInfo.processInfo.arguments.contains("-recorder-demo") else { return }
+
+        let script: [(text: String, speaker: String?)] = [
+            ("회의를 시작하겠습니다", "SPEAKER_00"),
+            ("이번 회의 안건은 크게 세 가지입니다", "SPEAKER_00"),
+            ("먼저 지난주 지표부터 볼까요", "SPEAKER_01"),
+            ("자, 김민수 씨부터 의견 말해 주세요", "SPEAKER_00"),
+            ("저는 일정을 조금 늦추는 쪽에 찬성합니다", "SPEAKER_01"),
+            ("그럼 다음 주까지 초안을 정리하겠습니다", "SPEAKER_02"),
+            ("좋습니다, 그렇게 마무리하죠", "SPEAKER_00"),
+        ]
+
+        demoActive = true
+        demoElapsed = 0
+        captions = []
+        level = 0
+
+        var index = 0
+        var nextCaptionAt: TimeInterval = 0.7
+
+        while !Task.isCancelled, demoActive {
+            try? await Task.sleep(for: .seconds(0.1))
+            demoElapsed += 0.1
+            let t = demoElapsed
+            level = min(1, 0.30 + 0.34 * abs(sin(t * 1.9)) + 0.12 * abs(sin(t * 6.7)))
+
+            if t >= nextCaptionAt, index < script.count {
+                let entry = script[index]
+                captions.append(CaptionLine(text: entry.text, speakerId: entry.speaker))
+                index += 1
+                nextCaptionAt = t + 2.3
+            }
+        }
+    }
+}
+#endif

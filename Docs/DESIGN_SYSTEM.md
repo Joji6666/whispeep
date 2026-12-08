@@ -23,6 +23,10 @@ Whispeep의 화면은 **종이 위에 받아쓴 노트**처럼 보이도록 만�
 | `accentSoft` | `#F6E7C8` | `#3A2F1C` | 액센트 배경(배지, 강조 블록) |
 | `beak` | `#E08148` | `#F09456` | 로고 부리, 경고성 강조 |
 | `mint` | `#5E8C77` | `#7FB295` | 완료/성공 상태 |
+| `headphone` | `#241F1A` | `#3A332B` | 병아리 헤드셋. 두 모드 모두 어둡게 유지 |
+| `chick` | `#F8C948` | `#F3C246` | 병아리 몸통 (플랫 채우기) |
+| `chickBeak` | `#EE8B2C` | `#EE8B2C` | 부리, 이어컵 글로우 |
+| `chickEye` | `#4A2410` | `#3A1B0B` | 눈 (검정 대신 진한 갈색) |
 | `danger` | `#B2543F` | `#D8775F` | 삭제, 실패 |
 
 다크 모드는 **단순 반전이 아니라 별도 색상표**다. 미색 배경을 그대로 뒤집으면
@@ -34,6 +38,18 @@ static let paper = Color(light: 0xFAF7F1, dark: 0x111010)
 
 `Color(light:dark:)`는 `UIColor { traits in ... }`로 감싼 동적 색이라
 시스템 다크 모드 전환에 자동으로 따라간다. 뷰 코드에는 분기가 없다.
+
+### 파스텔 오라 — `Aura`
+
+녹음 화면만 `Ink` 대신 `Aura`를 쓴다. 라벤더·로즈·스카이를 낮은 채도로 깔고,
+그 위에 노란 병아리 하나만 채도를 갖게 해서 시선이 병아리에 먼저 꽂히게 했다.
+
+| 토큰 | Light | 쓰임 |
+| :--- | :--- | :--- |
+| `lavender` / `rose` / `sky` / `cream` | `#D7D1F3` `#F9D0DD` `#C9DDF7` `#FDF7EE` | 배경 메쉬 |
+| `lavenderDeep` / `roseDeep` / `skyDeep` | `#A293EE` `#F193B8` `#86B4EF` | 오브 안쪽만. 배경과 같은 색을 쓰면 오브가 배경에 녹아 사라진다 |
+| `veil` | `#FFFFFF` | 배경 위 34~46% 흰 막. 이게 없으면 파스텔이 탁해진다 |
+| `glassTint` | `#FFFFFF` / `#2E2E3A` | 글래스 패널 틴트. 흰색 고정값을 쓰면 다크 모드에서 회백색 밀크가 된다 |
 
 ---
 
@@ -111,6 +127,21 @@ func card(padding: CGFloat = 16, radius: CGFloat = 20) -> some View
 대신 1px 테두리로 경계를 만들면 라이트/다크 모두에서 동일하게 읽힌다.
 떠 있는 요소(플레이어 바)만 `surfaceRaised`로 한 단계 밝게 해서 분리한다.
 
+### 리퀴드 글래스 — `.glassPanel()`
+
+```swift
+func glassPanel(radius: CGFloat = 28, tint: Color? = nil, interactive: Bool = false) -> some View
+```
+
+iOS 26 이상에서는 진짜 글래스(`glassEffect(_:in:)`)를 쓴다. 뒤에 있는 오브와 배경을
+실제로 굴절시키므로, 녹음 화면처럼 뒤에 색이 흐르는 곳에서 `.card()`보다 훨씬 자연스럽다.
+iOS 18~25에서는 `.ultraThinMaterial` + 헤어라인으로 대체한다 — 굴절은 없지만
+한눈에 같은 재질로 읽힌다.
+
+**언제 쓰나**: 뒤에 색·형태가 흐르는 곳(녹음 화면의 티커·칩·버튼).
+**언제 안 쓰나**: 목록처럼 정적인 정보를 담는 카드는 기존 `.card()`를 유지한다.
+글래스가 많아지면 유리 조각이 겹쳐 보이고, 무엇보다 본문 대비가 떨어진다.
+
 ---
 
 ## 5. 컴포넌트
@@ -130,6 +161,11 @@ func card(padding: CGFloat = 16, radius: CGFloat = 20) -> some View
 | `PrimaryButtonStyle` | 액센트 채우기 버튼. 눌림 시 0.97 스케일 |
 | `QuietButtonStyle` | 테두리만 있는 보조 버튼 |
 | `EmptyLibraryView` | 녹음 0개일 때의 안내 |
+| `AuraBackdrop` | 전체 화면 파스텔 메쉬. 정적(애니메이션 없음) |
+| `ListeningOrb` | 병아리 뒤 블룸 + 코어 + 물결 링. 전부 데시벨에 반응 |
+| `ChickListener` | 플랫 병아리 + 헤드셋. `ChickBodyShape`(찢긴 아랫단) 로 그림 |
+| `ListeningStage` | 오브 + 병아리를 한 덩어리로 묶은 322pt 스테이지 |
+| `LiveCaptionTicker` | 감지된 문장 3줄. 아래 80% → 위로 갈수록 투명 |
 
 ### 침묵 줄의 시각 언어
 
@@ -169,10 +205,44 @@ CPS 값은 사용자에게 의미가 없고, 이상치만 표시하는 편이 �
 
 ### 녹음 (`RecordView`)
 
-- 상단: 큰 경과 시간(`numeral`)
-- 중앙: `WaveformView` 44막대
-- 하단: 일시정지 / 중지 2버튼
-- 배경: `paper` 유지. 녹음 중에만 파형이 `accent`로 물든다.
+```
+┌─────────────────────────────┐
+│ ✕                  한어  ⌄   │  글래스 원형 / 캡슐
+│                             │
+│         ( 오브 )             │  ListeningOrb: 메쉬 그라디언트 + 물결
+│        (  병아리  )           │  ChickListener: 헤드폰 끼고 듣는 중
+│                             │
+│      ● 듣는 중 │ 0:08        │  글래스 캡슐 (상태 + 경과 시간)
+│  ┌───────────────────────┐  │
+│  │ 이번 회의 안건은 …      │  │  22%  ← 위로 갈수록 흐려짐
+│  │ 먼저 지난주 지표부터 …  │  │  42%
+│  │ 자, 김민수 씨부터 …     │  │  80%  ← 가장 최근
+│  └───────────────────────┘  │
+│      ⏸        ⏹             │  글래스 원 / 잉크 원
+└─────────────────────────────┘
+```
+
+- 배경: `AuraBackdrop`(파스텔 메쉬 + 흰 막). 배경은 정적이고, 움직이는 건 오브뿐이다.
+  화면 전체를 30fps로 돌리면 녹음 내내 배터리를 태운다.
+- 오브는 **데시벨이 전부**다. 소리가 커지면 ①블룸이 커지고 ②밝아지고
+  ③물결 링이 빨라지고 ④가운데 흰 코어가 부푼다. 네 가지가 같이 움직여야
+  "듣고 있다"로 읽힌다. 하나만 움직이면 그냥 배경 애니메이션이다.
+- 블룸 색은 배경보다 진한 `*Deep` 토큰을 쓴다. 배경과 같은 파스텔을 쓰면
+  흐려지면서 그냥 안개가 된다(처음에 그렇게 만들었다가 못 알아봤다).
+  가장자리는 `clipShape(Circle)` → `blur` → 라디얼 마스크 순서로 지운다.
+- 티커는 **슬롯 3칸 고정**이다. 행을 넣고 빼는 스택으로 만들면 전환 중에
+  4행이 잠깐 존재해 텍스트가 압축되고 맨 윗줄이 잘린다(실제로 겪었다).
+  슬롯은 높이가 고정이라 카드가 흔들리지 않고, 문장 교체는 `contentTransition(.opacity)`로
+  같은 자리에서 크로스페이드한다.
+- 깊이는 **투명도 하나로만** 표현한다(0.80 / 0.42 / 0.22). 블러를 겹치면
+  15pt 본문이 뭉개져 읽히지 않는다.
+- 병아리는 **플랫**이다. 그라디언트·그림자 없이 단색 채우기만 쓰고, 실루엣
+  (`ChickBodyShape`의 찢긴 아랫단)과 눈 두 개가 형태를 만든다. 그림자를 넣는 순간
+  일러스트가 아니라 3D 렌더처럼 보인다.
+- 헤드셋·눈은 `ink`가 아니라 `headphone` / `chickEye` 토큰을 쓴다. `ink`는 다크
+  모드에서 밝게 뒤집히는데, 그러면 병아리가 흰 헤드셋을 쓰고 눈이 사라진다.
+- 정수리 깃은 헤드셋 밴드 **위에** 그린다. 밴드 아래에 두면 끝만 살짝 보여서
+  뿔처럼 읽힌다.
 
 ### 대화록 (`TranscriptView`)
 
@@ -243,10 +313,15 @@ CPS 값은 사용자에게 의미가 없고, 이상치만 표시하는 편이 �
 | `Docs/screenshots/transcript.png` | 대화록 (침묵·말속도·화자 태그) |
 | `Docs/screenshots/setup.png` | 모델 준비 |
 | `Docs/screenshots/settings.png` | 설정 |
+| `Docs/screenshots/record.png` | 녹음 (듣는 중) |
 
 재촬영은 DEBUG 실행 인자로 각 화면을 직접 띄운다.
 
 ```bash
 xcrun simctl launch booted com.whispeep.app -show-settings
 xcrun simctl io booted screenshot Docs/screenshots/settings.png
+
+# 녹음 화면은 마이크 없이도 확인할 수 있게 데모 상태로 띄운다
+xcrun simctl launch booted com.whispeep.app -show-recorder -recorder-demo
+xcrun simctl io booted screenshot Docs/screenshots/record.png
 ```
