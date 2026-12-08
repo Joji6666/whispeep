@@ -19,6 +19,7 @@ Whispeep은 서버에 아무것도 보내지 않습니다. 음성 인식(Whisper
 | :--- | :--- |
 | 온디바이스 받아쓰기 | `WhisperKit` + `whisper-large-v3-turbo` (CoreML / ANE) |
 | 온디바이스 화자 분리 | `FluidAudio` + `pyannote_segmentation` + `wespeaker_v2` |
+| 화자 수 지정 | 코사인 k-means 재클러스터링으로 자동/2~5명 강제 |
 | 화자 이름 자동 제안 | 로컬 목소리 지문(Voiceprint) + 코사인 유사도(0.78) + EMA 갱신 |
 | 화자 1-클릭 병합 / 순서 바꾸기 | 발화 재매핑 후 타임스탬프 유지한 채 재병합 |
 | 특정 화자만 골라 듣기 | 화자별 재생 구간만 이어서 재생(구간 점프) |
@@ -36,7 +37,7 @@ Whispeep은 서버에 아무것도 보내지 않습니다. 음성 인식(Whisper
   │
   ├─ 1. AudioPreprocessor      16kHz mono PCM + 100ms RMS 배열 (한 번의 패스로 둘 다)
   ├─ 2. DiarizationService     FluidAudio pyannote + WeSpeaker → 화자 구간 + 임베딩
-  │      (끝나면 모델 즉시 해제 — 피크 메모리를 모델 1개로 유지)
+  │      (끝나면 모델·샘플 즉시 해제 — 피크 메모리를 모델 1개로 유지)
   ├─ 3. TranscriptionService   WhisperKit turbo, word timestamp 포함
   ├─ 4. TranscriptMerger       단어 타임스탬프로 화자 경계에서 문장 분할 → 병합
   │                            → 침묵 마커 → 말속도/CPS → 화자별 RMS
@@ -50,16 +51,22 @@ Whispeep은 서버에 아무것도 보내지 않습니다. 음성 인식(Whisper
 
 ## 3. 모델
 
-앱이 최초 실행 시 직접 내려받아 `Application Support/WhispeepModels/`에 보관합니다(총 약 670MB).
-이후에는 완전 오프라인으로 동작합니다.
+652MB짜리 모델 두 벌이 **저장소에 함께 들어 있습니다**(Git LFS). 클론하면 바로 오프라인으로
+돌릴 수 있고, 앱 안에서 다시 내려받을 수도 있습니다.
 
 | 모델 | 크기 | 출처 |
-| :--- | :--- | :--- |
-| `openai_whisper-large-v3-v20240930_turbo_632MB` | 약 632MB | `argmaxinc/whisperkit-coreml` (MIT) |
-| `pyannote_segmentation.mlmodelc` + `wespeaker_v2.mlmodelc` | 약 40MB | FluidAudio 모델 허브 (Apache-2.0 / CC-BY-4.0) |
+| :--- | ---: | :--- |
+| `openai_whisper-large-v3-v20240930_turbo_632MB` | 638MB | `argmaxinc/whisperkit-coreml` (MIT) |
+| `pyannote_segmentation.mlmodelc` + `wespeaker_v2.mlmodelc` | 13MB | FluidAudio 모델 허브 (CC-BY-4.0) |
+
+```bash
+git lfs install && git lfs pull   # 클론 직후 한 번
+Scripts/install-models.sh         # 시뮬레이터 앱 컨테이너에 주입 → 다운로드 없이 실행
+```
 
 내려받은 번들이 중간에 끊기면 Core ML이 로드하지 못하므로, `ModelManager`가
-`coremldata.bin` 존재 여부로 무결성을 검사하고 불완전하면 캐시를 지우고 다시 받습니다.
+`coremldata.bin` + 가중치 존재로 무결성을 검사하고 불완전하면 캐시를 지우고 다시 받습니다.
+자세한 내용은 [Docs/MODELS.md](Docs/MODELS.md).
 
 ## 4. 실행
 
@@ -67,8 +74,8 @@ Whispeep은 서버에 아무것도 보내지 않습니다. 음성 인식(Whisper
 open Whispeep.xcodeproj      # Xcode 16 이상, iOS 18.0+, iPhone
 ```
 
-- 실기기: Signing Team 지정 후 실행. 첫 실행에서 모델 다운로드(약 670MB, Wi-Fi 권장).
-- 시뮬레이터: Core ML이 CPU로만 돌아 분석이 느립니다(44초 오디오 ≈ 90초). 기능 확인용으로만 권장.
+- 실기기: Signing Team 지정 후 실행. 모델은 앱에서 다운로드하거나 `Models/`를 복사.
+- 시뮬레이터: Core ML이 CPU로만 돌아 분석이 느립니다(26초 오디오 ≈ 1분). 기능 확인용.
 
 ### 디버그 훅 (DEBUG 빌드 전용)
 
@@ -76,7 +83,20 @@ open Whispeep.xcodeproj      # Xcode 16 이상, iOS 18.0+, iPhone
 xcrun simctl launch <UDID> com.whispeep.app -autodownload-models        # 모델 자동 다운로드
 xcrun simctl launch <UDID> com.whispeep.app -demo-audio meeting.wav     # Documents의 오디오를 넣고 분석 화면으로
 xcrun simctl launch <UDID> com.whispeep.app -show-settings              # 설정 시트 열기
+xcrun simctl launch <UDID> com.whispeep.app -whispeep.speakers 2 -demo-audio a.m4a   # 화자 수 고정
 ```
+
+### 검증용 픽스처
+
+```bash
+Scripts/make-fixture.swift /tmp/2spk.m4a \
+  "Albert|@0|Today we have three items on the agenda." \
+  "Daniel|@5|Sure. We finished the payment module integration." \
+  "Albert|@2|Great. Then this week we can wrap up."
+```
+
+`voice|pause|text` 형식으로 TTS 턴을 이어 붙여 다화자 오디오를 만듭니다.
+자세한 재현 절차는 [Docs/VERIFICATION.md](Docs/VERIFICATION.md).
 
 ## 5. 프로젝트 구조
 
@@ -88,16 +108,34 @@ Whispeep/
   Services/
     Audio/        AudioRecorder, AudioPreprocessor, PlaybackController
     Model/        ModelManager(다운로드·무결성 검사)
-    Pipeline/     ProcessingService, TranscriptMerger, TranscriptEditor
+    Pipeline/     ProcessingService, TranscriptMerger, TranscriptEditor, SpeakerReclusterer
     Storage/      VoiceprintStore
   Views/          Library, Recorder, Transcript, Settings, Setup, Components
 Packages/
   FluidAudioCore/ FluidAudio를 Diarizer 트레이트만 켜서 감싸는 로컬 패키지
+Models/           모델 스냅샷 (Git LFS) — 앱 컨테이너 구조와 동일
+Scripts/          install-models.sh, make-fixture.swift
+Docs/             설계·파이프라인·모델·검증 문서 + reference(원본 기획)
 ```
 
-## 6. 이 환경에서의 두 가지 우회
+## 6. 문서
+
+| 문서 | 내용 |
+| :--- | :--- |
+| [AGENT.md](AGENT.md) | 문서 운영 규칙 — 무엇을 바꾸면 무엇을 고치는가 |
+| [Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md) | 계층, 동시성, 메모리 전략, 설계 근거 |
+| [Docs/PIPELINE.md](Docs/PIPELINE.md) | 4단계 처리와 모든 임계값 |
+| [Docs/DATA_MODEL.md](Docs/DATA_MODEL.md) | SwiftData, Codable, 저장 경로, 마이그레이션 |
+| [Docs/MODELS.md](Docs/MODELS.md) | 모델 팩, LFS, 무결성 검사, 교체 방법 |
+| [Docs/DESIGN_SYSTEM.md](Docs/DESIGN_SYSTEM.md) | 팔레트, 타이포, 컴포넌트, 화면 구조 |
+| [Docs/VERIFICATION.md](Docs/VERIFICATION.md) | 검증 환경·기록·한계, 회귀 체크리스트 |
+| [Docs/TROUBLESHOOTING.md](Docs/TROUBLESHOOTING.md) | 실제로 부딪힌 문제와 해결 |
+| [Docs/reference/](Docs/reference/) | 원본 PRD / TDD / iOS 구현 가이드 (읽기 전용) |
+
+## 7. 이 환경에서의 두 가지 우회
 
 둘 다 이 머신의 Xcode 툴체인 문제를 피하기 위한 것이고, 일반 환경에서는 지워도 됩니다.
+증상과 진단은 [Docs/TROUBLESHOOTING.md](Docs/TROUBLESHOOTING.md).
 
 1. **`Packages/FluidAudioCore`** — FluidAudio 0.18.6의 `Package@swift-6.2.swift`는 트레이트를
    지원합니다. 이 Xcode(27.1)에서 `@TaskLocal` 매크로가 `swift-plugin-server` 오류로 확장되지
@@ -107,23 +145,25 @@ Packages/
    샌드박스를 적용하지 못해 SwiftUI/SwiftData 매크로까지 실패합니다. 정상 툴체인에서는 이 플래그를
    빼는 것이 좋습니다.
 
-## 7. 검증한 것
+## 8. 검증한 것
 
 - 모델 다운로드 → 무결성 검사 → `준비됨` 상태 전환 (시뮬레이터 실측)
 - 36초 한국어 오디오: 한국어 받아쓰기, 문장 분리, `긴 침묵 4.8초` 마커, 재생 바
-- 44초 3인 영어 오디오: 화자 2개로 분리·색상 구분, 화자 경계에서 말풍선 분할, `긴 침묵 5.2초`
-- 화자 수를 직접 지정하는 옵션(자동/2~5명)과 어긋날 때의 복구 경로
+- 26초 2화자 영어 오디오(5초 침묵 삽입): **화자 2명 정확 배정**, `긴 침묵 5.3초` / `짧은 침묵 2.0초`
+- 화자 수 지정이 실제로 동작함을 확인 — 이 과정에서 `numClusters`가 무시되는 FluidAudio 동작을
+  발견하고 `SpeakerReclusterer`로 대체 ([VERIFICATION.md 5절](Docs/VERIFICATION.md))
 - 화자 분리 임계값 튜닝: 0.7(기본)은 합쳐지는 경우가 많아 **0.65**로 조정
 
-## 8. 알려진 제한
+## 9. 알려진 제한
 
-- 화자 분리는 합성 TTS 음성에서 특히 약합니다(같은 목소리의 피치만 바꾼 오디오는 한 사람으로
-  묶입니다). 실제 회의 음성에서 훨씬 잘 나뉩니다.
+- 자동 모드는 합성 TTS 음성을 잘 합칩니다. 화자 수를 지정하면 정확히 나뉩니다.
+  실제 회의 음성에서 훨씬 잘 나뉩니다.
+- 3인 이상 오디오에서 한 명이 누락될 수 있습니다(44초 3인 클립 → 클러스터 2개).
 - 90분을 넘는 오디오는 한 번에 처리하지 않습니다(메모리 보호).
 - 화자 분리와 받아쓰기는 순차 실행이라 1시간 회의는 기기에서 수 분 걸립니다.
 - 요약·번역·클라우드 동기화는 범위에서 제외했습니다(PRD 4장).
 
-## 9. 라이선스
+## 10. 라이선스
 
 앱 코드는 이 저장소 기준이며, 사용한 모델과 라이브러리는 각 라이선스를 따릅니다.
 WhisperKit(MIT), FluidAudio(Apache-2.0), pyannote(CC-BY-4.0), WeSpeaker(Apache-2.0).
