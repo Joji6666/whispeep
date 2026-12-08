@@ -30,8 +30,9 @@ enum AudioPreprocessorError: LocalizedError {
 /// so we never run a second pass over the audio.
 struct PreprocessedAudio: Sendable {
     let wavURL: URL
-    /// 16kHz mono samples in -1...1. Released after diarization to keep peak memory low.
-    let samples: [Float]
+    /// 16kHz mono samples in -1...1. Cleared right after diarization so Whisper
+    /// loads into a smaller peak footprint (long files hold hundreds of MB here).
+    var samples: [Float]
     let rmsFrameDuration: TimeInterval
     let rmsEnergies: [Float]
     let duration: TimeInterval

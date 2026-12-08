@@ -106,7 +106,7 @@ final class ProcessingService: ObservableObject {
         stage = .preparing
         progress = 0.04
 
-        let prepared = try await offMain {
+        var prepared = try await offMain {
             try AudioPreprocessor.prepare(inputURL: audioURL)
         }
         defer { try? FileManager.default.removeItem(at: prepared.wavURL) }
@@ -123,6 +123,9 @@ final class ProcessingService: ObservableObject {
             expectedSpeakers: expectedSpeakers,
             modelManager: modelManager
         )
+
+        // Diarization is done with the samples; drop them before Whisper loads.
+        prepared.samples = []
 
         let canonical = TranscriptMerger.canonicalize(diarization.turns)
         progress = 0.58
@@ -196,10 +199,7 @@ final class ProcessingService: ObservableObject {
         expectedSpeakers: Int?,
         modelManager: ModelManager
     ) async throws -> DiarizationOutput {
-        let manager = try await ensureDiarizer(
-            modelManager: modelManager,
-            expectedSpeakers: expectedSpeakers
-        )
+        let manager = try await ensureDiarizer(modelManager: modelManager)
         let samples = prepared.samples
 
         let result = try await offMain { [weak self] in
@@ -233,6 +233,12 @@ final class ProcessingService: ObservableObject {
             turns = [SpeakerTurn(speakerId: "SPEAKER_00", startTime: 0, endTime: prepared.duration, embedding: nil)]
         }
 
+        // FluidAudio ignores `numClusters` on this pipeline, so a user-chosen
+        // speaker count is enforced by re-clustering the turn embeddings.
+        if let expectedSpeakers {
+            turns = SpeakerReclusterer.recluster(turns, targetCount: expectedSpeakers)
+        }
+
         // Free the heavy models right away; Whisper needs the memory more.
         self.diarizer = nil
         self.diarizerModels = nil
@@ -240,12 +246,8 @@ final class ProcessingService: ObservableObject {
         return DiarizationOutput(turns: turns)
     }
 
-    private func ensureDiarizer(
-        modelManager: ModelManager,
-        expectedSpeakers: Int?
-    ) async throws -> DiarizerManager {
-        // Auto clustering is cached; a fixed speaker count needs its own instance.
-        if let diarizer, expectedSpeakers == nil { return diarizer }
+    private func ensureDiarizer(modelManager: ModelManager) async throws -> DiarizerManager {
+        if let diarizer { return diarizer }
 
         let models = try await DiarizerModels.load(
             from: modelManager.diarizerRoot,
@@ -254,19 +256,19 @@ final class ProcessingService: ObservableObject {
         )
         let manager = DiarizerManager(
             config: DiarizerConfig(
-                // 0.65 separates real meetings well; FluidAudio's 0.7 default
-                // collapses quieter or similar voices into one cluster.
+                // DiarizerManager turns this into a cosine-DISTANCE threshold of
+                // `clusteringThreshold * 1.2` for "same speaker?" decisions, so a
+                // lower value separates more speakers. 0.65 (→ 0.78) splits real
+                // meeting audio well; FluidAudio's 0.7 default (→ 0.84) collapses
+                // quieter or similar voices into one cluster.
                 clusteringThreshold: 0.65,
                 minSpeechDuration: 0.6,
-                minSilenceGap: 0.4,
-                numClusters: expectedSpeakers ?? -1
+                minSilenceGap: 0.4
             )
         )
         manager.initialize(models: models)
         diarizerModels = models
-        if expectedSpeakers == nil {
-            diarizer = manager
-        }
+        diarizer = manager
         return manager
     }
 

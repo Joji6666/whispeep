@@ -27,7 +27,7 @@ final class ModelManager: ObservableObject {
     static let whisperApproxSize = "약 632MB"
 
     static let diarizerDisplayName = "pyannote community-1 + WeSpeaker"
-    static let diarizerApproxSize = "약 40MB"
+    static let diarizerApproxSize = "약 15MB"
 
     @Published private(set) var whisperStatus: Status = .checking
     @Published private(set) var diarizerStatus: Status = .checking
