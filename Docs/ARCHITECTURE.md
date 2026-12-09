@@ -138,6 +138,13 @@ private var diarizerModels: DiarizerModels?
 Whisper가 로드되기 전에 버려서 두 모델 + 샘플이 동시에 존재하는 순간을 없앤다.
 WAV 파일은 디스크에 남아 있으니 Whisper는 경로로 읽는다.
 
+표의 숫자는 **상주량**이고, 피크는 따로 봐야 한다. Core ML은 모델을 처음 로드할 때
+기기 칩에 맞춰 specialize 하며, 그 순간의 피크는 가중치보다 크고 **결과를 디스크에
+캐시**한다. 그래서 `WhisperKitConfig(prewarm: true)`로 세 번들을 하나씩 로드·해제하고,
+파이프라인 시작 전에 여유 공간 1GB를 확인한다(`ensureDiskSpace`). 공간이 없으면
+specialize 캐시를 쓰지 못해 iOS가 프로세스를 SIGKILL로 정리한다 —
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) 참조.
+
 또한 `AudioInputOptions.audioLoadingMode = .incremental`을 써서 WhisperKit이
 WAV 전체를 한 번에 메모리에 올리지 않게 한다.
 

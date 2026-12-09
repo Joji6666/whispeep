@@ -122,6 +122,82 @@ git lfs pull
 
 ## 처리 파이프라인
 
+### 녹음 후 분석이 62%에서 멈추고 앱이 사라진다
+
+**증상**: 녹음을 마치면 `받아쓰기 중` 62%까지 올라간 뒤, 에러 카드도 없이
+앱이 **사라진다**. 다시 열어 같은 녹음을 열면 같은 지점에서 또 사라진다.
+시뮬레이터에서는 재현되지 않는다. 녹음은 `processing` 상태로 남는다.
+
+**원인**: 62%는 `ProcessingService`가 `.transcribing`으로 바꾸고 Whisper
+모델(632MB)을 로드하는 지점이다. Core ML은 모델을 처음 로드할 때 기기 칩에 맞춰
+specialize 하면서 **컴파일 결과를 디스크에 캐시**한다. 기기 저장 공간이 거의
+없으면(실측: 256GB 중 **6.9MB 여유**) 이 컴파일이 실패하고, iOS가 프로세스를
+**SIGKILL**로 정리한다.
+
+SIGKILL이라 흔적이 남지 않는다 — 크래시 리포트도, `JetsamEvent`도 없다.
+`xcrun devicectl device process launch --console`으로 붙여 보면 마지막 줄이
+`App terminated due to signal 9.`다. 같은 지점에서 결정적으로 죽고, 시뮬레이터는
+`ModelComputeOptions`가 모든 유닛을 `.cpuOnly`로 강제해 specialize 자체를 하지
+않으므로 재현되지 않는다.
+
+**조치 1 — 앱이 조용히 죽지 않게 한다** (`ensureDiskSpace`, 파이프라인 시작 시):
+
+```swift
+static let requiredFreeBytes: Int64 = 1_000_000_000
+// volumeAvailableCapacityForImportantUsage < 1GB → PipelineError.notEnoughSpace
+```
+
+이제 62%까지 갔다가 사라지는 대신, 시작 전에 "저장 공간이 부족합니다. … 6MB 남아
+있습니다" 카드가 뜬다. 1GB는 specialize 캐시 + 16kHz WAV + 여유를 합한 값이다.
+
+**조치 2 — 기기 저장 공간을 확보한다.** 근본 해결은 이쪽이다. 사진·동영상 정리
+후 다시 시도한다. 앱 자체도 모델 643MB를 들고 있으므로, 설정 → 온디바이스 모델 →
+삭제 후 재다운로드하면 캐시가 정리된다.
+
+**함께 넣은 것**: `prewarm: true`(번들을 하나씩 로드·해제해 specialize 피크 메모리
+절감), 유휴 시 메모리 경고에 모델 해제
+(`AppEnvironment.releaseModelsOnMemoryPressure`). 디스크가 원인이었더라도 이 둘은
+메모리 여유를 늘리는 방향이라 유지한다.
+
+**확인**: 시뮬레이터(iPhone 16 Pro, iOS 18.6)에서 26초·1분 23초 2화자 픽스처 모두
+`ready`(화자 2명, 침묵 마커 정상). 실기기(iPhone 17, iOS 26.6.2)에서는 SIGKILL
+재현과 원인 확인까지 했고, **저장 공간 확보 후의 해소는 아직 확인하지 못했다.**
+
+### 받아쓰기 단계에서 퍼센트가 62%에 붙어 있는다
+
+**증상**: 앱은 살아 있는데 진행률이 62%에서 전혀 움직이지 않아 멈춘 것처럼 보인다.
+
+**원인**: WhisperKit은 WAV를 VAD 경계로 잘라 청크마다 **별도 태스크**로 디코딩한다.
+`timings.totalDecodingWindows`는 청크가 끝난 뒤에야 증가하고, 콜백이 불릴 때는
+항상 0이다. 청크 루프 카운터는 청크마다 0으로 리셋된다. 즉 이 단계에는 믿을 만한
+진행 신호가 없다.
+
+**조치**: 퍼센트 대신 **경과 시간**을 보여준다(`ProcessingCard`의 `TimelineView`,
+`ProcessingService.stageStartedAt`). 진행 바는 불확정(indeterminate)으로 둔다.
+숫자를 지어내지 않는다.
+
+### 무음 녹음이 "Thank you."로 나온다
+
+**증상**: 아무 말도 하지 않고 녹음했는데 대화록에 `Thank you.` 같은 문장이 뜬다.
+파일이 12초인데 발화 시각이 0:26으로 표시되고, 녹음 길이까지 0:29로 늘어난다.
+
+**원인**: Whisper는 무음 입력에서 문장을 **지어낸다**(hallucination). 게다가
+`AudioLoadingMode.incremental`은 마지막 윈도우를 0으로 채워 30초를 만들기 때문에,
+모델이 파일 끝 너머 구간에서도 문장을 만들 수 있다. 예전 코드는 이걸 그대로 저장해
+`ready`로 표시했고, 사용자는 빈 화면이나 엉뚱한 문장을 보게 됐다.
+
+**조치**: 두 겹으로 막는다.
+
+1. 전처리 직후 RMS 최댓값이 `silenceRMSThreshold`(0.015) 미만이면 `noSpeech`로 중단.
+   화자 분리·받아쓰기를 아예 돌리지 않는다.
+2. 병합 결과가 비어 있어도 `noSpeech`(`guard !utterances.isEmpty`).
+
+길이는 파일에서 읽은 값을 신뢰한다(`TranscriptView.runPipeline`). 프로브가 실패해
+0일 때만 마지막 발화 시각으로 대체한다.
+
+**확인**: 12초 디지털 무음 → `failed` + "말소리를 찾지 못했습니다" 카드, 길이 0:12
+유지. 26초 2화자 픽스처는 그대로 `ready`(화자 2명).
+
 ### 진행률이 "필요"에서 멈춘다
 
 **원인**: 뷰가 `AppEnvironment`를 통해서만 서비스를 받으면, `@Published` 변경이

@@ -181,6 +181,7 @@ git push                # LFS 업로드는 push 시점에 일어난다
 | 2026-12-08 | 초기 문서 세트 작성: ARCHITECTURE, PIPELINE, DATA_MODEL, MODELS, DESIGN_SYSTEM, VERIFICATION, TROUBLESHOOTING, AGENT |
 | 2026-12-08 | `Docs/reference/`에 원본 PRD/TDD/iOS 가이드 편입 |
 | 2026-12-08 | 검증 중 발견: `numClusters` 무효 → `SpeakerReclusterer` 추가, PIPELINE 2.5절 신설 |
+| 2026-12-09 | 실기기 62% 종료 원인 확정: 저장 공간 부족 → Core ML specialize 실패 → SIGKILL. `ensureDiskSpace`(1GB), `prewarm: true`, 받아쓰기 단계는 퍼센트 대신 경과 시간 (TROUBLESHOOTING 2건, ARCHITECTURE 5절, PIPELINE 0절, DESIGN_SYSTEM 5절, VERIFICATION 5.3) |
 
 새 항목은 **맨 아래에** 추가한다(최신이 아래). 한 줄에 하나씩, 무엇이 바뀌었는지 구체적으로.
 

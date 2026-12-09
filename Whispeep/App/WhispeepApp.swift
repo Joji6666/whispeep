@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct WhispeepApp: App {
@@ -26,6 +27,24 @@ final class AppEnvironment: ObservableObject {
         UserDefaults.standard.register(defaults: ["whispeep.language": "ko"])
         VoiceprintBridge.shared.store = voiceprints
         models.refresh()
+        releaseModelsOnMemoryPressure()
+    }
+
+    /// Whisper stays loaded between jobs (~630MB on a 6GB phone). If iOS starts
+    /// squeezing us while nothing is running, hand that memory back so the *next*
+    /// analysis does not begin already close to the jetsam limit.
+    private func releaseModelsOnMemoryPressure() {
+        // Observer lives for the process lifetime; no token to keep.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.processing.isRunning else { return }
+                self.processing.unload()
+            }
+        }
     }
 }
 

@@ -10,14 +10,32 @@
 
 | # | 단계 | `ProcessingStage` | 진행률 | 실행 위치 |
 | -: | :--- | :--- | ---: | :--- |
+| 0 | 여유 공간 확인 | — (시작 전) | — | 메인 액터 |
 | 1 | 16kHz 모노 변환 + RMS | `.preparing` | 0.04 → 0.16 | GCD global |
 | 2 | 화자 분리 | `.diarizing` | 0.20 → 0.54 | GCD global (ANE/CPU) |
-| 3 | 받아쓰기 | `.transcribing` | 0.62 → 0.88 | WhisperKit 내부 |
+| 3 | 받아쓰기 | `.transcribing` | 0.62 고정 (경과 시간 표시) | WhisperKit 내부 |
 | 4 | 병합·주석 | `.assembling` | 0.88 → 1.0 | 메인 액터 (순수 계산) |
 
 진행률이 단계 사이에서 **점프**하는 것은 의도적이다. 모델 로드 구간에는
 믿을 만한 진행 신호가 없어서, 0.54 → 0.62처럼 건너뛰고 UI는
 `.transcribing`에서 **불확정(indeterminate) 바**로 전환한다.
+
+받아쓰기 단계는 퍼센트를 올리지 않는다. WhisperKit이 청크마다 별도 태스크로
+디코딩해서 `totalDecodingWindows`가 콜백 시점에 항상 0이고, 청크 루프 카운터는
+청크마다 리셋된다. 그래서 이 단계만 **경과 시간**(`stageStartedAt` 기준)을
+표시하고, 바는 불확정으로 둔다. 이유는
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) "받아쓰기 단계에서 퍼센트가 62%에 붙어 있다".
+
+무음 판정은 1단계에서 한 번 더 한다. 100ms RMS 배열의 **최댓값**이
+`silenceRMSThreshold`(0.015)보다 작으면 파일 전체가 들리지 않는 소리라는 뜻이므로
+`noSpeech`로 끝낸다. Whisper는 무음에 "Thank you." 같은 문장을 지어내고, 증분 로더가
+마지막 30초 윈도우를 0으로 채우기 때문에 파일 길이보다 뒤의 타임스탬프까지 만들기
+때문이다. 화자 분리·받아쓰기를 통째로 건너뛰는 부수 효과도 있다.
+
+0단계(`ensureDiskSpace`)는 여유 공간이 1GB 미만이면 **아무것도 시작하지 않고**
+`notEnoughSpace`로 끝낸다. Core ML이 specialize 결과를 디스크에 캐시하는데,
+공간이 없으면 iOS가 프로세스를 SIGKILL로 정리해 에러조차 보이지 않기 때문이다
+([TROUBLESHOOTING.md](TROUBLESHOOTING.md) "녹음 후 분석이 62%에서 멈추고 앱이 사라진다").
 
 ---
 

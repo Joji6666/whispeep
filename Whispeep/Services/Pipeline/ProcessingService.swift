@@ -53,11 +53,22 @@ final class ProcessingService: ObservableObject {
     @Published private(set) var stage: ProcessingStage = .idle
     @Published private(set) var progress: Double = 0
     @Published private(set) var isRunning = false
+    /// When the current stage began. The transcription stage has no trustworthy
+    /// progress signal (WhisperKit resets its counters per chunk), so the card
+    /// shows a running clock for it instead of a frozen percentage.
+    @Published private(set) var stageStartedAt = Date()
 
     private var whisper: WhisperKit?
     private var whisperFolder: URL?
     private var diarizer: DiarizerManager?
     private var diarizerModels: DiarizerModels?
+
+    /// Stage changes always restamp the clock, so the UI can never show a timer
+    /// left over from the previous stage.
+    private func setStage(_ newStage: ProcessingStage) {
+        stage = newStage
+        stageStartedAt = Date()
+    }
 
     // MARK: - Public
 
@@ -79,7 +90,7 @@ final class ProcessingService: ObservableObject {
                 modelManager: modelManager
             )
         } catch {
-            stage = .failed(error.localizedDescription)
+            setStage(.failed(error.localizedDescription))
             progress = 0
             throw error
         }
@@ -102,8 +113,14 @@ final class ProcessingService: ObservableObject {
         expectedSpeakers: Int?,
         modelManager: ModelManager
     ) async throws -> TranscriptDocument {
+        // Core ML writes a specialized copy of the model to disk the first time it
+        // loads. With no space left that compile fails and iOS kills the process
+        // with SIGKILL — no error, no crash report, the app just vanishes at the
+        // 62% mark. Verified on an iPhone 17 with ~7MB free.
+        try ensureDiskSpace()
+
         // 1. Preprocess
-        stage = .preparing
+        setStage(.preparing)
         progress = 0.04
 
         var prepared = try await offMain {
@@ -114,8 +131,17 @@ final class ProcessingService: ObservableObject {
         guard !prepared.samples.isEmpty else { throw PipelineError.emptyAudio }
         progress = 0.16
 
+        // Whisper hallucinates text on silence ("Thank you.", "[Music]" …), and the
+        // incremental loader zero-pads the last 30s window, so a silent file can
+        // even come back with timestamps past its own length. If nothing in the
+        // file ever crossed the audible line, say so instead of transcribing.
+        let peak = prepared.rmsEnergies.max() ?? 0
+        guard peak >= TranscriptMerger.silenceRMSThreshold else {
+            throw PipelineError.noSpeech
+        }
+
         // 2. Speaker diarization (ANE / CPU), released before Whisper loads.
-        stage = .diarizing
+        setStage(.diarizing)
         progress = 0.2
 
         let diarization = try await diarize(
@@ -131,7 +157,7 @@ final class ProcessingService: ObservableObject {
         progress = 0.58
 
         // 3. Speech to text
-        stage = .transcribing
+        setStage(.transcribing)
         progress = 0.62
 
         let segments = try await transcribe(
@@ -142,7 +168,7 @@ final class ProcessingService: ObservableObject {
         progress = 0.88
 
         // 4. Merge + derive annotations
-        stage = .assembling
+        setStage(.assembling)
 
         var suggestions: [String: String] = [:]
         for (speakerId, embedding) in canonical.embeddings {
@@ -158,6 +184,11 @@ final class ProcessingService: ObservableObject {
             rmsFrameDuration: prepared.rmsFrameDuration,
             suggestedNamesBySpeakerId: suggestions
         )
+
+        // Silence, or audio Whisper cannot read, yields no text at all. Without
+        // this the run "succeeds" with zero utterances: the recording is marked
+        // ready and the user is left staring at a blank transcript.
+        guard !utterances.isEmpty else { throw PipelineError.noSpeech }
 
         // Keep only speakers that actually produced text.
         let activeSpeakers = Set(utterances.map(\.speakerId))
@@ -176,7 +207,7 @@ final class ProcessingService: ObservableObject {
         embeddings = rekeyed.embeddings
 
         progress = 1.0
-        stage = .done
+        setStage(.done)
 
         return TranscriptDocument(
             utterances: utterances,
@@ -343,7 +374,15 @@ final class ProcessingService: ObservableObject {
             ),
             verbose: false,
             logLevel: .error,
-            prewarm: false,
+            // Core ML specializes a model the first time it is loaded, and the
+            // peak for that pass is *higher* than the weights themselves. Loading
+            // MelSpectrogram + AudioEncoder + TextDecoder in one go (prewarm:
+            // false) stacks all three plus their compile buffers. Prewarm loads one
+            // bundle at a time and releases it before the next, trading a second
+            // load for a much lower peak. The 62% kill turned out to be disk space
+            // (see ensureDiskSpace), but the headroom is worth keeping on older
+            // phones. See Docs/TROUBLESHOOTING.md.
+            prewarm: true,
             load: true,
             download: false
         )
@@ -386,6 +425,34 @@ final class ProcessingService: ObservableObject {
         return (remapped, newEmbeddings, newLevels)
     }
 
+    // MARK: - Disk space
+
+    /// Free bytes required before a run. Covers the Core ML specialization cache
+    /// for the 632MB Whisper bundle plus the 16kHz WAV and slack.
+    static let requiredFreeBytes: Int64 = 1_000_000_000
+
+    /// Refuses to start when the device is nearly full, so the user gets a message
+    /// instead of a silent SIGKILL during the model load.
+    private func ensureDiskSpace() throws {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        let keys: Set<URLResourceKey> = [
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+        ]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return }
+
+        // `forImportantUsage` is the number iOS itself uses when deciding to purge
+        // or kill; fall back to the plain figure, and skip the check if neither is
+        // reported (better to try than to block a working device).
+        let available = values.volumeAvailableCapacityForImportantUsage
+            ?? values.volumeAvailableCapacity.map(Int64.init)
+        guard let available else { return }
+
+        guard available >= Self.requiredFreeBytes else {
+            throw PipelineError.notEnoughSpace(available: available)
+        }
+    }
+
     // MARK: - Off-main helper
 
     /// Runs blocking work off the main actor without starving the cooperative pool.
@@ -406,12 +473,18 @@ enum PipelineError: LocalizedError {
     case busy
     case emptyAudio
     case modelsMissing
+    case noSpeech
+    case notEnoughSpace(available: Int64)
 
     var errorDescription: String? {
         switch self {
         case .busy: return "이미 다른 녹음을 분석하고 있습니다."
         case .emptyAudio: return "오디오에서 소리를 찾지 못했습니다."
         case .modelsMissing: return "온디바이스 모델이 준비되지 않았습니다."
+        case .noSpeech: return "말소리를 찾지 못했습니다. 무음이거나 인식할 수 없는 오디오예요. 마이크 가까이에서 다시 녹음해 주세요."
+        case .notEnoughSpace(let available):
+            let free = max(available, 0) / 1_000_000
+            return "저장 공간이 부족합니다. 분석하려면 약 1GB가 필요하고 지금은 \(free)MB 남아 있습니다. 사진이나 동영상을 정리한 뒤 다시 시도해 주세요."
         }
     }
 }

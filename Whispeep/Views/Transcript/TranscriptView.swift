@@ -37,7 +37,8 @@ struct TranscriptView: View {
                         if isProcessing {
                             ProcessingCard(
                                 stage: processing.stage,
-                                progress: processing.progress
+                                progress: processing.progress,
+                                startedAt: processing.stageStartedAt
                             )
                             .padding(.horizontal, 20)
                         } else if let errorText {
@@ -334,6 +335,7 @@ struct TranscriptView: View {
         let expectedSpeakers = UserDefaults.standard.integer(forKey: "whispeep.speakers")
 
         do {
+            let knownDuration = recording.duration
             let result = try await processing.process(
                 audioURL: recording.audioURL,
                 languageCode: option.whisperCode,
@@ -341,8 +343,11 @@ struct TranscriptView: View {
                 modelManager: models
             )
             recording.document = result
-            if let last = result.utterances.last {
-                recording.duration = max(recording.duration, last.endTime)
+            // The file length is the truth. Whisper pads its last window with zeros
+            // and can report an end time past the end of the file, which used to
+            // stretch a 12s clip to 29s. Only fall back to it when the probe failed.
+            if knownDuration <= 0, let last = result.utterances.last {
+                recording.duration = last.endTime
             }
             recording.status = .ready
             try? context.save()
@@ -505,6 +510,7 @@ struct UtteranceRow: View {
 struct ProcessingCard: View {
     var stage: ProcessingStage
     var progress: Double
+    var startedAt: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -519,9 +525,7 @@ struct ProcessingCard: View {
                         .foregroundStyle(Ink.inkSecondary)
                 }
                 Spacer()
-                Text("\(Int(progress * 100))%")
-                    .font(WType.numeral(13, weight: .semibold))
-                    .foregroundStyle(Ink.accent)
+                trailingReadout
             }
 
             if stage == .transcribing {
@@ -532,10 +536,30 @@ struct ProcessingCard: View {
                 ThinProgressBar(value: progress)
             }
 
-            Text("처음 분석은 모델을 준비하느라 조금 더 걸릴 수 있어요.")
+            Text(stage == .transcribing
+                 ? "받아쓰기는 진행률을 알 수 없어 지난 시간을 보여줘요."
+                 : "처음 분석은 모델을 준비하느라 조금 더 걸릴 수 있어요.")
                 .font(WType.label(11, weight: .regular))
                 .foregroundStyle(Ink.inkTertiary)
         }
         .card(padding: 16, radius: 18)
+    }
+
+    /// Transcription has no progress signal, so a running clock replaces the
+    /// percentage — a bar frozen at 62% reads as "the app is hung".
+    @ViewBuilder
+    private var trailingReadout: some View {
+        if stage == .transcribing {
+            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                Text(TimeText.clock(max(0, context.date.timeIntervalSince(startedAt))))
+                    .font(WType.numeral(13, weight: .semibold))
+                    .foregroundStyle(Ink.accent)
+                    .monospacedDigit()
+            }
+        } else {
+            Text("\(Int(progress * 100))%")
+                .font(WType.numeral(13, weight: .semibold))
+                .foregroundStyle(Ink.accent)
+        }
     }
 }
