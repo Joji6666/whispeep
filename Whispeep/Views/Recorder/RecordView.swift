@@ -48,6 +48,20 @@ struct RecordView: View {
                     idleHint
                 }
 
+                if seemsSilent {
+                    HStack(spacing: 6) {
+                        Image(systemName: "mic.slash")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("소리가 거의 잡히지 않아요. 마이크 가까이에서 말해 주세요.")
+                            .font(WType.caption)
+                    }
+                    .foregroundStyle(Ink.danger)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                    .padding(.top, 12)
+                    .transition(.opacity)
+                }
+
                 if let errorMessage {
                     Text(errorMessage)
                         .font(WType.caption)
@@ -239,6 +253,17 @@ struct RecordView: View {
     private var statusText: String {
         guard isLive else { return "준비됨" }
         return isPausedNow ? "일시정지" : "듣는 중"
+    }
+
+    /// Warn while it can still be fixed. A clip whose level never crosses the
+    /// silence threshold comes back as "말소리를 찾지 못했습니다" minutes later,
+    /// after the user has already stopped and waited.
+    private var seemsSilent: Bool {
+        #if DEBUG
+        if demoActive { return false }
+        #endif
+        guard isLive, !isPausedNow, elapsedNow >= 5 else { return false }
+        return recorder.loudestPower < AudioRecorder.audiblePowerThreshold
     }
 
     private var dotColor: Color {

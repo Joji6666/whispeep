@@ -10,6 +10,13 @@ final class AudioRecorder: NSObject, ObservableObject {
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var levels: [Float] = Array(repeating: 0, count: 44)
     @Published private(set) var permissionDenied = false
+    /// Loudest dBFS seen since `start()`. The pipeline calls a file silent when its
+    /// RMS never reaches 0.015 (≈ -36 dBFS), so this is the same line, measured at
+    /// the microphone instead of after conversion.
+    @Published private(set) var loudestPower: Float = -160
+
+    /// -36 dBFS ≈ RMS 0.015, the threshold `TranscriptMerger` uses for silence.
+    static let audiblePowerThreshold: Float = -36
 
     private var recorder: AVAudioRecorder?
     private var meterTimer: Timer?
@@ -74,6 +81,7 @@ final class AudioRecorder: NSObject, ObservableObject {
         isRecording = true
         isPaused = false
         levels = Array(repeating: 0, count: 44)
+        loudestPower = -160
         startMetering()
     }
 
@@ -131,6 +139,7 @@ final class AudioRecorder: NSObject, ObservableObject {
 
     private func reset() {
         recorder = nil
+        loudestPower = -160
         outputURL = nil
         isRecording = false
         isPaused = false
@@ -161,6 +170,7 @@ final class AudioRecorder: NSObject, ObservableObject {
 
         // averagePower is dBFS in -160...0. Map to 0...1 with a gentle curve.
         let db = recorder.averagePower(forChannel: 0)
+        loudestPower = max(loudestPower, db)
         let clamped = max(db, -58)
         let normalized = pow(10.0, clamped / 42.0)
         pushLevel(min(max(normalized, 0), 1))
