@@ -144,7 +144,13 @@ struct TranscriptView: View {
             if recording.status == .processing, !isProcessing {
                 await runPipeline()
             } else if let document {
-                attachPlayback(document)
+                // Recordings analysed before the no-speech guard existed can hold an
+                // empty document marked ready. Show the reason instead of a blank page.
+                if document.utterances.isEmpty {
+                    errorText = PipelineError.noSpeech.errorDescription
+                } else {
+                    attachPlayback(document)
+                }
             } else if recording.status == .failed {
                 errorText = recording.errorMessage ?? "분석하지 못했어요."
             }
