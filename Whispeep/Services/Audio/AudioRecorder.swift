@@ -15,11 +15,17 @@ final class AudioRecorder: NSObject, ObservableObject {
     /// the microphone instead of after conversion.
     @Published private(set) var loudestPower: Float = -160
 
+    /// True when the recorder stopped writing before the user stopped it — audio
+    /// session interruption, another app taking the microphone, or an encoder
+    /// error. The file on disk is then shorter than the elapsed clock.
+    @Published private(set) var wasInterrupted = false
+
     /// -36 dBFS ≈ RMS 0.015, the threshold `TranscriptMerger` uses for silence.
     static let audiblePowerThreshold: Float = -36
 
     private var recorder: AVAudioRecorder?
     private var meterTimer: Timer?
+    private var interruptionObserver: NSObjectProtocol?
     private var accumulated: TimeInterval = 0
     private var segmentStartedAt: Date?
     private(set) var outputURL: URL?
@@ -74,15 +80,18 @@ final class AudioRecorder: NSObject, ObservableObject {
         }
 
         self.recorder = recorder
+        recorder.delegate = self
         outputURL = url
         accumulated = 0
         elapsed = 0
         segmentStartedAt = Date()
         isRecording = true
         isPaused = false
+        wasInterrupted = false
         levels = Array(repeating: 0, count: 44)
         loudestPower = -160
         startMetering()
+        observeInterruptions()
     }
 
     func pause() {
@@ -103,20 +112,45 @@ final class AudioRecorder: NSObject, ObservableObject {
     }
 
     /// Stops and returns (fileURL, duration). Returns nil if nothing was captured.
+    ///
+    /// The duration comes from the **file**, not from the wall clock. Those two
+    /// diverge whenever the recorder stops writing on its own — and the wall clock
+    /// is the wrong answer: a real 9-minute meeting was saved as 38 seconds of
+    /// audio with a 590-second duration, because the clock kept running after the
+    /// recorder went quiet. Length on screen has to match length in the file.
     func stop() -> (url: URL, duration: TimeInterval)? {
         guard let recorder, let url = outputURL else {
             reset()
             return nil
         }
-        let total = currentElapsed
+        let wallClock = currentElapsed
         recorder.stop()
         stopMetering()
+
+        let actual = Self.durationOfAudioFile(at: url) ?? wallClock
         reset()
-        guard total > 0.4 else {
+        guard actual > 0.4 else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
-        return (url, total)
+        #if DEBUG
+        if abs(actual - wallClock) > 1 {
+            DebugLog.write(String(
+                format: "recorder: 길이 불일치 — 파일 %.1fs, 벽시계 %.1fs (중단됨: %@)",
+                actual, wallClock, wasInterrupted ? "예" : "아니오"
+            ))
+        }
+        #endif
+        return (url, actual)
+    }
+
+    /// Real length of a written audio file. `nil` when the file is unreadable, in
+    /// which case the caller falls back to the clock.
+    static func durationOfAudioFile(at url: URL) -> TimeInterval? {
+        guard let file = try? AVAudioFile(forReading: url) else { return nil }
+        let rate = file.processingFormat.sampleRate
+        guard rate > 0, file.length > 0 else { return nil }
+        return Double(file.length) / rate
     }
 
     func cancel() {
@@ -138,6 +172,7 @@ final class AudioRecorder: NSObject, ObservableObject {
     }
 
     private func reset() {
+        removeInterruptionObserver()
         recorder = nil
         loudestPower = -160
         outputURL = nil
@@ -163,6 +198,73 @@ final class AudioRecorder: NSObject, ObservableObject {
         meterTimer = nil
     }
 
+    // MARK: - Interruptions
+
+    /// Watches the audio session and the encoder. Without this the recorder can stop
+    /// writing while the UI happily keeps counting — which is how 9 minutes became 38
+    /// seconds of audio labelled 590 seconds.
+    private func observeInterruptions() {
+        removeInterruptionObserver()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard
+                let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                let type = AVAudioSession.InterruptionType(rawValue: raw)
+            else { return }
+            Task { @MainActor in
+                switch type {
+                case .began: self?.noteInterruption(reason: "오디오 세션 중단")
+                case .ended: self?.resumeAfterInterruption()
+                @unknown default: break
+                }
+            }
+        }
+    }
+
+    private func removeInterruptionObserver() {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
+    }
+
+    /// Freezes the clock at the moment the recorder went quiet. If we let it run,
+    /// the saved duration describes time that was never recorded.
+    private func noteInterruption(reason: String) {
+        guard isRecording else { return }
+        wasInterrupted = true
+        if let started = segmentStartedAt, !isPaused {
+            accumulated += Date().timeIntervalSince(started)
+            segmentStartedAt = nil
+            isPaused = true
+        }
+        stopMetering()
+        #if DEBUG
+        DebugLog.write(String(
+            format: "recorder: 중단 — %@ (여기까지 %.1fs)", reason, accumulated
+        ))
+        #endif
+    }
+
+    private func resumeAfterInterruption() {
+        guard isRecording, wasInterrupted, !isPaused, let recorder else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true, options: [])
+        } catch {
+            return
+        }
+        guard recorder.record() else { return }
+        segmentStartedAt = Date()
+        isPaused = false
+        startMetering()
+        #if DEBUG
+        DebugLog.write("recorder: 중단 후 재개")
+        #endif
+    }
+
     private func tick() {
         guard let recorder, isRecording, !isPaused else { return }
         recorder.updateMeters()
@@ -177,8 +279,23 @@ final class AudioRecorder: NSObject, ObservableObject {
     }
 }
 
-enum RecorderError: LocalizedError {
-    case permissionDenied
+// MARK: - AVAudioRecorderDelegate
+
+extension AudioRecorder: AVAudioRecorderDelegate {
+    /// The encoder gave up mid-recording (disk full, session revoked, hardware
+    /// fault). The recorder stops writing; treat it like an interruption so the
+    /// saved duration still matches the file.
+    nonisolated func audioRecorderEncodeErrorDidOccur(
+        _ recorder: AVAudioRecorder, error: Error?
+    ) {
+        let reason = error?.localizedDescription ?? "알 수 없는 인코딩 오류"
+        Task { @MainActor in
+            self.noteInterruption(reason: "인코딩 오류: \(reason)")
+        }
+    }
+}
+
+enum RecorderError: LocalizedError {    case permissionDenied
     case couldNotStart
 
     var errorDescription: String? {

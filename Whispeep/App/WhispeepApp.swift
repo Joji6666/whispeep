@@ -28,6 +28,25 @@ final class AppEnvironment: ObservableObject {
         VoiceprintBridge.shared.store = voiceprints
         models.refresh()
         releaseModelsOnMemoryPressure()
+        pruneStaleModelCache()
+        // 앱을 새로 켰다는 건 진행 중인 녹음이 없다는 뜻이다. 이전 실행이 남긴
+        // 라이브 액티비티가 있으면 잠금화면에 "녹음 중"이 계속 떠 있게 된다.
+        RecordingLiveActivity.shared.endLeftovers()
+    }
+
+    /// Every install leaves a full compiled copy of Whisper behind (~426MB). Off the
+    /// main thread because it walks the whole cache tree, and safe at any time: a
+    /// pruned entry only costs one slow model load. See `ModelCachePruner`.
+    private func pruneStaleModelCache() {
+        DispatchQueue.global(qos: .utility).async {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-whispeep.reset-model-cache") {
+                ModelCachePruner.reset()
+                return
+            }
+            #endif
+            ModelCachePruner.prune()
+        }
     }
 
     /// Whisper stays loaded between jobs (~630MB on a 6GB phone). If iOS starts

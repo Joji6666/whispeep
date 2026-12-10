@@ -358,6 +358,9 @@ struct TranscriptView: View {
             recording.status = .ready
             try? context.save()
             attachPlayback(result)
+            #if DEBUG
+            logTranscriptSummary(result)
+            #endif
         } catch {
             recording.status = .failed
             recording.errorMessage = error.localizedDescription
@@ -367,6 +370,25 @@ struct TranscriptView: View {
 
         isProcessing = false
     }
+
+    #if DEBUG
+    /// One line with the finished transcript, so a run on a real device can be
+    /// checked from the console — `devicectl` cannot take a screenshot.
+    private func logTranscriptSummary(_ document: TranscriptDocument) {
+        guard ProcessInfo.processInfo.arguments.contains("-whispeep.debug-timing") else { return }
+
+        var counts: [String: Int] = [:]
+        for utterance in document.utterances { counts[utterance.speakerId, default: 0] += 1 }
+        let speakers = document.speakerIds.map { id in
+            let name = document.utterances.first { $0.speakerId == id }?.speakerName ?? id
+            return "\(name)=\(counts[id] ?? 0)"
+        }.joined(separator: " ")
+
+        FileHandle.standardError.write(Data(
+            "transcript: \(document.utterances.count)발화 · \(document.speakerIds.count)명 · \(speakers)\n".utf8
+        ))
+    }
+    #endif
 
     private func attachPlayback(_ document: TranscriptDocument) {
         guard FileManager.default.fileExists(atPath: recording.audioURL.path) else { return }

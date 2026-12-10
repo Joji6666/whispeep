@@ -193,6 +193,34 @@ ModelSetupView.task
 
 ---
 
+## 6.5 컴파일 캐시 — 실사용 1.1GB의 정체
+
+모델 파일만 638MB인데, 실기기 컨테이너는 그보다 훨씬 크다. Core ML이 모델을 기기용으로
+컴파일한 결과를 `Library/Caches/<bundle-id>/com.apple.e5rt.e5bundlecache/<os>/<hash>`에
+남기기 때문이다. 이 캐시는 **모델 파일 해시**로 키가 잡히므로, 빌드가 바뀌면 새 항목이
+생기고 **이전 항목은 지워지지 않는다**.
+
+실측(아이폰 17, 2026-12-10):
+
+| 항목 | 크기 |
+| :--- | ---: |
+| `Library/Application Support` (모델 638MB + 녹음) | 663MB |
+| `Library/Caches` — 컴파일 캐시 | 1,279MB → **426MB** (정리 후) |
+| 기타(SplashBoard, huggingface, tmp) | 11MB |
+| **합계** | 1,976MB → **1,118MB** |
+
+컴파일 캐시 안에는 **Whisper 번들이 426.2MB씩 세 벌** 쌓여 있었다(설치 3회분).
+
+`ModelCachePruner`가 앱 시작 시 한 세대만 남기고 지운다. 같은 설치가 만드는 항목들은
+수십 초 안에 쓰이므로, 가장 최근 항목에서 10분(`generationWindow`)보다 오래된 것은
+이전 설치의 잔여물로 본다. 지워진 항목은 다음 로드에서 다시 컴파일되므로 손실은
+"한 번 느린 로드"뿐이다.
+
+> 첫 분석이 4분 걸리는 것도 같은 뿌리다. 컴파일이 끝나면 이후 로드는 빠르다
+> ([TROUBLESHOOTING.md](TROUBLESHOOTING.md) "첫 분석만 4분 넘게 걸린다").
+
+---
+
 ## 7. 알려진 제약
 
 | 제약 | 설명 |

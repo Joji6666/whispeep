@@ -19,13 +19,16 @@ Whispeep은 서버에 아무것도 보내지 않습니다. 음성 인식(Whisper
 | :--- | :--- |
 | 온디바이스 받아쓰기 | `WhisperKit` + `whisper-large-v3-turbo` (CoreML / ANE) |
 | 온디바이스 화자 분리 | `FluidAudio` + `pyannote_segmentation` + `wespeaker_v2` |
-| 화자 수 지정 | 코사인 k-means 재클러스터링으로 자동/2~5명 강제 |
+| 화자 중복 병합 | 전역 정리(`SpeakerRefiner`)로 갈라진 같은 목소리를 합치고, 유령 화자를 흡수 |
+| 화자 수 지정 | 정리된 클러스터를 병합·분할해 자동/2~5명 강제 |
 | 화자 이름 자동 제안 | 로컬 목소리 지문(Voiceprint) + 코사인 유사도(0.78) + EMA 갱신 |
 | 화자 1-클릭 병합 / 순서 바꾸기 | 발화 재매핑 후 타임스탬프 유지한 채 재병합 |
 | 특정 화자만 골라 듣기 | 화자별 재생 구간만 이어서 재생(구간 점프) |
 | 침묵 · 뜸 표시 | 인접 발화 간격 + RMS 에너지로 실제 정적 검증 (1.5s / 4.0s) |
 | 말속도 변화 감지 | 발화 시간 대비 음절 수(CPS) · WPM, 평균의 1.35배 이상 강조 |
 | 가벼운 볼륨 보정 | 화자별 평균 RMS 비교 후 재생 게인 0.78~1.0 |
+| 배경 녹음 | 화면 잠금·백그라운드에서도 계속 녹음(`UIBackgroundModes: audio`) |
+| 라이브 액티비티 | 잠금화면·다이내믹 아일랜드에 녹음 상태와 경과 시간(위젯 확장) |
 | 저장 | SwiftData(녹음/대화록) + JSON(목소리 지문), 오디오는 Application Support |
 
 무거운 음성 분리(Speech Separation)나 온디바이스 LLM 요약은 PRD에 따라 의도적으로 넣지 않았습니다.
@@ -84,6 +87,25 @@ xcrun simctl launch <UDID> com.whispeep.app -autodownload-models        # 모델
 xcrun simctl launch <UDID> com.whispeep.app -demo-audio meeting.wav     # Documents의 오디오를 넣고 분석 화면으로
 xcrun simctl launch <UDID> com.whispeep.app -show-settings              # 설정 시트 열기
 xcrun simctl launch <UDID> com.whispeep.app -whispeep.speakers 2 -demo-audio a.m4a   # 화자 수 고정
+xcrun simctl launch --console-pty <UDID> com.whispeep.app -whispeep.debug-speakers    # 화자 병합 판정 로그
+xcrun simctl launch --console-pty <UDID> com.whispeep.app -whispeep.debug-timing      # 단계별 소요 시간
+xcrun simctl launch <UDID> com.whispeep.app -show-recorder -whispeep.auto-record     # 녹음을 자동 시작(백그라운드 검증용)
+xcrun simctl launch <UDID> com.whispeep.app -whispeep.reset-model-cache              # Core ML 캐시 전부 삭제
+xcrun simctl launch <UDID> com.whispeep.app -whispeep.allow-low-space                # 저장 공간 가드 무시(실측용)
+```
+
+실기기에서는 `--console`을 붙이지 않는다 — 디버그 세션이 끊길 때 앱도 함께 죽어서
+SIGKILL처럼 보인다([TROUBLESHOOTING.md](Docs/TROUBLESHOOTING.md)). 로그는
+`Documents/whispeep-debug.log`에 남고 `devicectl device copy from`으로 꺼낸다.
+
+### 라이브 액티비티 미리보기
+
+위젯은 폰에 설치해야만 보인다. 디자인을 고칠 때 기기 왕복(재설치 1회 = 모델 재컴파일
+3분)을 피하려고, 그림만 맥에서 렌더한다.
+
+```bash
+Scripts/render-activity.sh /tmp/activity
+open /tmp/activity    # lock_recording.png, island_expanded.png, chick_sizes_light.png …
 ```
 
 ### 검증용 픽스처
@@ -106,11 +128,14 @@ Whispeep/
   Core/           AppTheme(색·타이포), TimeText
   Models/         TranscriptModels(발화·침묵·말속도), Recording(SwiftData)
   Services/
-    Audio/        AudioRecorder, AudioPreprocessor, PlaybackController
+    Audio/        AudioRecorder, AudioPreprocessor, PlaybackController, RecordingLiveActivity
     Model/        ModelManager(다운로드·무결성 검사)
-    Pipeline/     ProcessingService, TranscriptMerger, TranscriptEditor, SpeakerReclusterer
+    Pipeline/     ProcessingService, TranscriptMerger, TranscriptEditor, SpeakerRefiner
     Storage/      VoiceprintStore
   Views/          Library, Recorder, Transcript, Settings, Setup, Components
+WhispeepWidget/   라이브 액티비티 위젯 확장 (잠금화면 + 다이내믹 아일랜드)
+Shared/           앱과 위젯이 **각자 컴파일**해 공유하는 ActivityAttributes
+Config/           Info.plist (앱·위젯). 빌드 설정으로는 안 들어가는 키를 여기서 넣는다
 Packages/
   FluidAudioCore/ FluidAudio를 Diarizer 트레이트만 켜서 감싸는 로컬 패키지
 Models/           모델 스냅샷 (Git LFS) — 앱 컨테이너 구조와 동일
@@ -151,13 +176,18 @@ Docs/             설계·파이프라인·모델·검증 문서 + reference(원
 - 36초 한국어 오디오: 한국어 받아쓰기, 문장 분리, `긴 침묵 4.8초` 마커, 재생 바
 - 26초 2화자 영어 오디오(5초 침묵 삽입): **화자 2명 정확 배정**, `긴 침묵 5.3초` / `짧은 침묵 2.0초`
 - 화자 수 지정이 실제로 동작함을 확인 — 이 과정에서 `numClusters`가 무시되는 FluidAudio 동작을
-  발견하고 `SpeakerReclusterer`로 대체 ([VERIFICATION.md 5절](Docs/VERIFICATION.md))
+  발견하고 자체 클러스터링으로 대체 ([VERIFICATION.md 5절](Docs/VERIFICATION.md))
+- 전역 정리(`SpeakerRefiner`)를 합성 임베딩 10가지 경우로 검증 — 유령 화자 흡수, 3인 유지,
+  지정 수 강제 ([VERIFICATION.md 3.1절](Docs/VERIFICATION.md))
 - 화자 분리 임계값 튜닝: 0.7(기본)은 합쳐지는 경우가 많아 **0.65**로 조정
 
 ## 9. 알려진 제한
 
 - 자동 모드는 합성 TTS 음성을 잘 합칩니다. 화자 수를 지정하면 정확히 나뉩니다.
   실제 회의 음성에서 훨씬 잘 나뉩니다.
+- 목소리가 아주 비슷한 두 사람은 자동 모드에서 하나로 합쳐질 수 있습니다. 화자 수를
+  지정하면 분리됩니다. 반대로 한 번만 짧게 말한 사람은 병합되지 않도록 유사도 하한(0.72)을
+  두었습니다.
 - 3인 이상 오디오에서 한 명이 누락될 수 있습니다(44초 3인 클립 → 클러스터 2개).
 - 90분을 넘는 오디오는 한 번에 처리하지 않습니다(메모리 보호).
 - 화자 분리와 받아쓰기는 순차 실행이라 1시간 회의는 기기에서 수 분 걸립니다.

@@ -89,6 +89,7 @@ struct LibraryView: View {
             #if DEBUG
             seedDemoIfRequested()
             presentDebugScreenIfRequested()
+            openLatestIfRequested()
             #endif
         }
     }
@@ -100,6 +101,61 @@ struct LibraryView: View {
         if args.contains("-show-settings") { showSettings = true }
         if args.contains("-show-recorder") { showRecorder = true }
         if args.contains("-show-setup") { showSetup = true }
+    }
+
+    /// Debug-only hook that lands on the newest recording's transcript:
+    /// `-open-latest`. `devicectl` can launch an app on a real device but cannot
+    /// tap it, so this is how a recording that already exists on the phone gets
+    /// opened (and measured) without touching the screen.
+    ///
+    /// Add `-reprocess` to re-run the pipeline on that audio. It duplicates the
+    /// recording instead of resetting it, so a failed run cannot destroy the
+    /// transcript the user already has.
+    private func openLatestIfRequested() {
+        let args = ProcessInfo.processInfo.arguments
+        // Skip the copies this hook makes itself, otherwise a second run would
+        // duplicate "(재분석) (재분석)" and measure the copy instead of the source.
+        let candidates = recordings.filter { !$0.title.hasSuffix("(재분석)") }
+        guard args.contains("-open-latest"), let latest = candidates.first else { return }
+
+        var target = latest
+        if args.contains("-reprocess") {
+            let title = "\(latest.title) (재분석)"
+            if let existing = recordings.first(where: { $0.title == title }) {
+                // Reuse the copy from the previous run: resetting it keeps the
+                // library from filling up with duplicates on every measurement.
+                existing.status = .processing
+                existing.transcriptData = nil
+                existing.errorMessage = nil
+                try? context.save()
+                target = existing
+            } else {
+                let fileName = RecordingStorage.newAudioFileName(ext: latest.audioURL.pathExtension)
+                let destination = RecordingStorage.audioDirectory.appendingPathComponent(fileName)
+                guard (try? FileManager.default.copyItem(at: latest.audioURL, to: destination)) != nil else {
+                    return
+                }
+                let copy = Recording(
+                    title: title,
+                    duration: latest.duration,
+                    audioFileName: fileName,
+                    speakerCount: latest.speakerCount,
+                    languageLabel: latest.languageLabel
+                )
+                context.insert(copy)
+                try? context.save()
+                target = copy
+            }
+        }
+
+        FileHandle.standardError.write(Data(String(
+            format: "debug: open-latest → %@ %.1fs (%@)\n",
+            latest.title, latest.duration, latest.status.rawValue
+        ).utf8))
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            path.append(target.id)
+        }
     }
 
     /// Debug-only hook so automated runs can push a sample recording in and land

@@ -58,23 +58,24 @@
 
 | 경로 | 줄 수 | 역할 |
 | :--- | ---: | :--- |
-| `Whispeep/App/WhispeepApp.swift` | 65 | `@main`, `AppEnvironment`, `RootView`, 기본 언어 등록 |
-| `Whispeep/Core/AppTheme.swift` | 125 | `Ink` 팔레트, `SpeakerPalette`, `WType`, `.card()` |
+| `Whispeep/App/WhispeepApp.swift` | 94 | `@main`, `AppEnvironment`, `RootView`, 기본 언어 등록 |
+| `Whispeep/Core/AppTheme.swift` | 201 | `Ink` 팔레트, `SpeakerPalette`, `WType`, `.card()` |
 | `Whispeep/Core/TimeText.swift` | 56 | `clock`, `summary`, `dayLabel`, `timeOfDay` |
 | `Whispeep/Models/Recording.swift` | 130 | SwiftData `@Model`, `RecordingStatus`, 파일 저장소 |
 | `Whispeep/Models/TranscriptModels.swift` | 180 | 파이프라인 값 타입 + `TranscriptDocument` |
 | `Whispeep/Services/Audio/AudioPreprocessor.swift` | 201 | 16kHz 모노 변환 + 100ms RMS |
-| `Whispeep/Services/Audio/AudioRecorder.swift` | 182 | AAC 44.1kHz 녹음, 일시정지, 레벨 미터 |
+| `Whispeep/Services/Audio/AudioRecorder.swift` | 192 | AAC 44.1kHz 녹음, 일시정지, 레벨 미터 |
 | `Whispeep/Services/Audio/PlaybackController.swift` | 242 | 재생, 화자 필터 점프, 게인 보정 |
 | `Whispeep/Services/Model/ModelManager.swift` | 201 | 다운로드 + 무결성 검사 + 삭제 |
-| `Whispeep/Services/Pipeline/ProcessingService.swift` | 430 | 4단계 오케스트레이션 |
+| `Whispeep/Services/Model/ModelCachePruner.swift` | 88 | 이전 설치가 남긴 Core ML 컴파일 캐시 정리 |
+| `Whispeep/Services/Pipeline/ProcessingService.swift` | 561 | 4단계 오케스트레이션 |
 | `Whispeep/Services/Pipeline/TranscriptMerger.swift` | 436 | 화자 분할·병합·침묵·말속도 |
-| `Whispeep/Services/Pipeline/SpeakerReclusterer.swift` | 171 | 지정한 화자 수로 코사인 k-means 재클러스터링 |
+| `Whispeep/Services/Pipeline/SpeakerRefiner.swift` | 655 | 전역 화자 정리(병합·흡수·지정 수 강제) |
 | `Whispeep/Services/Pipeline/TranscriptEditor.swift` | 150 | 이름 변경·병합·스왑·내보내기 |
 | `Whispeep/Services/Storage/VoiceprintStore.swift` | 157 | 목소리 지문 저장/매칭(코사인) |
-| `Whispeep/Views/**` | 1,832 | 화면 5개 + 컴포넌트 |
+| `Whispeep/Views/**` | 3,152 | 화면 5개 + 컴포넌트 |
 
-총 5,052줄. 외부 의존성은 `WhisperKit`과 `FluidAudio` 둘뿐이다.
+총 6,696줄. 외부 의존성은 `WhisperKit`과 `FluidAudio` 둘뿐이다.
 
 ---
 
@@ -162,7 +163,7 @@ TranscriptView.task
        ├─ 1. AudioPreprocessor.prepare       → PreprocessedAudio(samples, rms, wavURL)
        ├─ 2. DiarizerManager.performCompleteDiarization(samples)  → [SpeakerTurn]
        │      └─ samples 해제, diarizer 해제
-       │      └─ SpeakerReclusterer.recluster  (화자 수 지정 시에만, 코사인 k-means)
+       │      └─ SpeakerRefiner.refine  (자동/지정 모두: 병합 → 조각·조용한 턴 흡수 → 수 맞춤)
        ├─ 3. TranscriptMerger.canonicalize   → SPEAKER_00… 재키잉 + 평균 임베딩
        ├─ 4. WhisperKit.transcribe(wav, wordTimestamps: true)     → [STTSegment]
        └─ 5. TranscriptMerger.merge          → [DiarizedUtterance]

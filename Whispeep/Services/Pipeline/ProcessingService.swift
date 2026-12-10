@@ -1,5 +1,6 @@
 import Foundation
 import FluidAudioCore
+import os
 import WhisperKit
 
 enum ProcessingStage: Equatable {
@@ -119,6 +120,8 @@ final class ProcessingService: ObservableObject {
         // 62% mark. Verified on an iPhone 17 with ~7MB free.
         try ensureDiskSpace()
 
+        let clock = StageClock()
+
         // 1. Preprocess
         setStage(.preparing)
         progress = 0.04
@@ -127,6 +130,7 @@ final class ProcessingService: ObservableObject {
             try AudioPreprocessor.prepare(inputURL: audioURL)
         }
         defer { try? FileManager.default.removeItem(at: prepared.wavURL) }
+        clock.mark("전처리", duration: prepared.duration)
 
         guard !prepared.samples.isEmpty else { throw PipelineError.emptyAudio }
         progress = 0.16
@@ -150,6 +154,8 @@ final class ProcessingService: ObservableObject {
             modelManager: modelManager
         )
 
+        clock.mark("화자 분리")
+
         // Diarization is done with the samples; drop them before Whisper loads.
         prepared.samples = []
 
@@ -165,6 +171,7 @@ final class ProcessingService: ObservableObject {
             languageCode: languageCode,
             modelManager: modelManager
         )
+        clock.mark("받아쓰기")
         progress = 0.88
 
         // 4. Merge + derive annotations
@@ -182,7 +189,8 @@ final class ProcessingService: ObservableObject {
             speakerTurns: canonical.turns,
             rmsEnergies: prepared.rmsEnergies,
             rmsFrameDuration: prepared.rmsFrameDuration,
-            suggestedNamesBySpeakerId: suggestions
+            suggestedNamesBySpeakerId: suggestions,
+            audioDuration: prepared.duration
         )
 
         // Silence, or audio Whisper cannot read, yields no text at all. Without
@@ -205,6 +213,8 @@ final class ProcessingService: ObservableObject {
         let rekeyed = rekey(utterances: utterances, embeddings: embeddings, levels: levels)
         utterances = rekeyed.utterances
         embeddings = rekeyed.embeddings
+
+        clock.mark("병합·정리")
 
         progress = 1.0
         setStage(.done)
@@ -264,11 +274,16 @@ final class ProcessingService: ObservableObject {
             turns = [SpeakerTurn(speakerId: "SPEAKER_00", startTime: 0, endTime: prepared.duration, embedding: nil)]
         }
 
-        // FluidAudio ignores `numClusters` on this pipeline, so a user-chosen
-        // speaker count is enforced by re-clustering the turn embeddings.
-        if let expectedSpeakers {
-            turns = SpeakerReclusterer.recluster(turns, targetCount: expectedSpeakers)
-        }
+        // FluidAudio's greedy clustering only ever *adds* speakers, so the raw
+        // turns over-segment: one short turn landing past the distance threshold
+        // stays a separate 화자 forever. Merge globally first, then honour a
+        // user-chosen count on the cleaned-up clusters.
+        turns = SpeakerRefiner.refine(
+            turns,
+            targetCount: expectedSpeakers,
+            rmsEnergies: prepared.rmsEnergies,
+            frameDuration: prepared.rmsFrameDuration
+        )
 
         // Free the heavy models right away; Whisper needs the memory more.
         self.diarizer = nil
@@ -313,7 +328,15 @@ final class ProcessingService: ObservableObject {
         guard let folder = modelManager.locateWhisperModelFolder() else {
             throw PipelineError.modelsMissing
         }
+        #if DEBUG
+        // 모델 로드(specialize)와 디코딩을 나눠 찍는다. 이 둘은 실패 방식이 다르다 —
+        // 로드에서 죽으면 캐시/디스크/ANE 문제, 디코딩에서 죽으면 메모리다.
+        DebugLog.write("whisper: 로드 시작 \(memoryLine())")
+        #endif
         let whisper = try await ensureWhisper(folder: folder)
+        #if DEBUG
+        DebugLog.write("whisper: 로드 완료 \(memoryLine())")
+        #endif
 
         let options = DecodingOptions(
             task: .transcribe,
@@ -329,6 +352,9 @@ final class ProcessingService: ObservableObject {
             chunkingStrategy: nil
         )
 
+        #if DEBUG
+        DebugLog.write("whisper: 디코딩 시작 \(memoryLine())")
+        #endif
         let results = try await whisper.transcribe(
             audioPath: wavURL.path,
             audioInputOptions: AudioInputOptions(
@@ -339,8 +365,7 @@ final class ProcessingService: ObservableObject {
         )
 
         var segments: [STTSegment] = []
-        for result in results {
-            for segment in result.segments {
+        for result in results {            for segment in result.segments {
                 let words: [STTWord] = (segment.words ?? []).compactMap { timing in
                     let trimmed = timing.word.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return nil }
@@ -427,6 +452,16 @@ final class ProcessingService: ObservableObject {
 
     // MARK: - Disk space
 
+    #if DEBUG
+    /// 남은 메모리 예산. 0에 가까워지면 다음 큰 할당에서 jetsam이 프로세스를 죽인다.
+    /// SIGKILL은 흔적을 남기지 않으므로, 죽기 직전 숫자를 미리 남겨 두는 수밖에 없다.
+    private func memoryLine() -> String {
+        let available = os_proc_available_memory()
+        guard available > 0 else { return "메모리 여유 ?" }
+        return "메모리 여유 \(available / 1_000_000)MB"
+    }
+    #endif
+
     /// Free bytes required before a run. Covers the Core ML specialization cache
     /// for the 632MB Whisper bundle plus the 16kHz WAV and slack.
     static let requiredFreeBytes: Int64 = 1_000_000_000
@@ -441,14 +476,35 @@ final class ProcessingService: ObservableObject {
         ]
         guard let values = try? url.resourceValues(forKeys: keys) else { return }
 
-        // `forImportantUsage` is the number iOS itself uses when deciding to purge
-        // or kill; fall back to the plain figure, and skip the check if neither is
-        // reported (better to try than to block a working device).
-        let available = values.volumeAvailableCapacityForImportantUsage
-            ?? values.volumeAvailableCapacity.map(Int64.init)
-        guard let available else { return }
+        // `forImportantUsage` counts space iOS would *purge* to satisfy a request it
+        // deems important. Core ML's cache writes are not important usage, so that
+        // number over-reports and is exactly how a run got past this guard and then
+        // died at 5 minutes with SIGKILL and no crash log. The plain figure is what
+        // new writes can actually use, so that is the one we gate on; the inflated
+        // one is kept only for diagnostics.
+        let plain = values.volumeAvailableCapacity.map(Int64.init)
+        let important = values.volumeAvailableCapacityForImportantUsage
 
+        #if DEBUG
+        let spaceLine = String(
+            format: "space: 가용 %@MB (important %@MB)",
+            plain.map { String($0 / 1_000_000) } ?? "?",
+            important.map { String($0 / 1_000_000) } ?? "?"
+        )
+        FileHandle.standardError.write(Data((spaceLine + "\n").utf8))
+        DebugLog.write(spaceLine)
+        #endif
+
+        guard let available = plain ?? important else { return }
         guard available >= Self.requiredFreeBytes else {
+            #if DEBUG
+            // 테스트용 탈출구. 1GB라는 숫자는 실측이 아니라 추정이었다. 실제로 얼마가
+            // 필요한지 재려면 가드를 일부러 통과시켜야 하고, 그건 DEBUG에서만 한다.
+            if ProcessInfo.processInfo.arguments.contains("-whispeep.allow-low-space") {
+                DebugLog.write("space: 가드 무시하고 진행 (가용 \(available / 1_000_000)MB)")
+                return
+            }
+            #endif
             throw PipelineError.notEnoughSpace(available: available)
         }
     }
@@ -486,6 +542,41 @@ enum PipelineError: LocalizedError {
             let free = max(available, 0) / 1_000_000
             return "저장 공간이 부족합니다. 분석하려면 약 1GB가 필요하고 지금은 \(free)MB 남아 있습니다. 사진이나 동영상을 정리한 뒤 다시 시도해 주세요."
         }
+    }
+}
+
+/// Per-stage wall time, printed when `-whispeep.debug-timing` is passed.
+///
+/// "화자 구분이 너무 느리다"는 신고는 어느 단계가 느린지를 알려주지 않는다. 분리
+/// (13MB 모델)인지 받아쓰기(632MB)인지에 따라 고치는 방법이 완전히 다르므로,
+/// 실제 녹음에서 먼저 재고 나서 손댄다. 측정 없이 순서를 바꾸면 엉뚱한 단계를
+/// 최적화하게 된다.
+///
+/// ```bash
+/// xcrun simctl launch --console-pty booted com.whispeep.app -whispeep.debug-timing
+/// ```
+private final class StageClock {
+    private let started = Date()
+    private var last = Date()
+
+    func mark(_ label: String, duration: TimeInterval? = nil) {
+        #if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("-whispeep.debug-timing") else { return }
+        let now = Date()
+        let stage = now.timeIntervalSince(last)
+        last = now
+
+        var line = String(
+            format: "timing: %@ %.1fs (누적 %.1fs)",
+            label, stage, now.timeIntervalSince(started)
+        )
+        // 오디오 길이를 알면 배속으로도 보여준다 — 1시간 회의가 5분이면 12배속.
+        if let duration, duration > 0, stage > 0 {
+            line += String(format: " · %.1f배속", duration / stage)
+        }
+        FileHandle.standardError.write(Data((line + "\n").utf8))
+        DebugLog.write(line)
+        #endif
     }
 }
 

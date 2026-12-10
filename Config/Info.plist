@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  배경 오디오. 이게 없으면 화면이 잠기거나 앱이 백그라운드로 가는 순간 iOS가
+	  프로세스를 서스펜드하고, AVAudioRecorder는 조용히 쓰기를 멈춘다. 실측: 9분짜리
+	  회의가 38초에서 끊겼고, 그때도 타이머는 계속 돌아 590초로 저장됐다.
+
+	  `INFOPLIST_KEY_UIBackgroundModes` 빌드 설정으로는 들어가지 않는다 — Xcode의
+	  자동 생성 키 목록에 없는 항목이라 조용히 무시된다. 그래서 실제 plist로 넣는다.
+	-->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+
+	<!--
+	  라이브 액티비티(잠금화면 + 다이내믹 아일랜드). 이 키가 없으면
+	  `Activity.request`가 조용히 실패해 카드가 뜨지 않는다.
+	  `FrequentUpdates`는 켜지 않는다 — 타이머는 위젯이 스스로 그리므로 앱이
+	  자주 update를 보낼 이유가 없다.
+	-->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+</dict>
+</plist>

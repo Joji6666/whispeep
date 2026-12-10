@@ -34,7 +34,7 @@
 | :--- | :--- | :--- |
 | `README.md` | 제품 소개, 기능 표, 실행 방법, 구조 요약 | 기능 추가/삭제, 실행 절차 변경, 스크린샷 교체 |
 | `Docs/ARCHITECTURE.md` | 계층, 파일 지도(줄 수), 동시성, 메모리, 설계 근거 | 파일 추가/삭제, 서비스 책임 변경, 메모리 전략 변경 |
-| `Docs/PIPELINE.md` | 4단계 처리, 모든 임계값, 화자 재클러스터링 | 알고리즘·상수 변경 (가장 자주 갱신됨) |
+| `Docs/PIPELINE.md` | 4단계 처리, 모든 임계값, 화자 전역 정리 | 알고리즘·상수 변경 (가장 자주 갱신됨) |
 | `Docs/DATA_MODEL.md` | SwiftData 모델, Codable 구조, 저장 경로, 마이그레이션 | `@Model`/`TranscriptDocument` 필드 변경 |
 | `Docs/MODELS.md` | 모델 팩, 크기, 경로, LFS, 무결성, 교체 방법 | 모델 변형 변경, 크기 변경, LFS 패턴 변경 |
 | `Docs/DESIGN_SYSTEM.md` | 팔레트, 타이포, 컴포넌트, 화면 구조, 모션 | 색/폰트 토큰 변경, 컴포넌트 추가, 레이아웃 개편 |
@@ -182,6 +182,16 @@ git push                # LFS 업로드는 push 시점에 일어난다
 | 2026-12-08 | `Docs/reference/`에 원본 PRD/TDD/iOS 가이드 편입 |
 | 2026-12-08 | 검증 중 발견: `numClusters` 무효 → `SpeakerReclusterer` 추가, PIPELINE 2.5절 신설 |
 | 2026-12-09 | 실기기 62% 종료 원인 확정: 저장 공간 부족 → Core ML specialize 실패 → SIGKILL. `ensureDiskSpace`(1GB), `prewarm: true`, 받아쓰기 단계는 퍼센트 대신 경과 시간 (TROUBLESHOOTING 2건, ARCHITECTURE 5절, PIPELINE 0절, DESIGN_SYSTEM 5절, VERIFICATION 5.3) |
+| 2026-12-10 | 저장 공간: 이전 설치가 남긴 Core ML 컴파일 캐시(Whisper 426MB×3벌)를 `ModelCachePruner`가 시작 시 정리. 실측 1,279MB → 426MB, 컨테이너 1,976MB → 1,118MB (MODELS 6.5절 신설, ARCHITECTURE 파일 지도) |
+| 2026-12-10 | 중복 화자 문제(같은 사람이 화자 2·3으로 갈라짐): `SpeakerReclusterer` → `SpeakerRefiner` 교체. 자동 모드에도 전역 병합·약한 클러스터 흡수 적용, 지정 수는 정리 후 병합/분할로 강제. 1턴·1.2초 미만 조각은 유사도 무관하게 시간상 이웃에 흡수(실기기 0.96초 유령 화자 실측). `-whispeep.debug-speakers`·`-whispeep.debug-timing`·`-open-latest`/`-reprocess` 훅 추가 (PIPELINE 2.5절 재작성, TROUBLESHOOTING 2건, VERIFICATION 3.0/3.1절 신설·4절 단계별 실측(콜드 277.9초 vs 웜 7.4초), README·ARCHITECTURE 파일 지도) |
+| 2026-12-10 | 조각 규칙이 실기기에서 무효였음(디아라이저 턴 1.96초 > 발화 0.96초) → **음량 게이트** 추가. `quietTurnRatio`(0.6)·RMS 기반 `referenceLevel`·턴 경계 기준 간격 측정. 실기기 12.2초 녹음 `3턴 → 2명` 확인(×0.59, 여유 1.7%). 하네스 13케이스(L·M 추가) (PIPELINE 2.5절, VERIFICATION 3.1/3.2절) |
+| 2026-12-10 | `ensureDiskSpace`가 `volumeAvailableCapacityForImportantUsage`(purge 포함 낙관치)로 판정해 가드를 통과한 뒤 받아쓰기에서 SIGKILL — `volumeAvailableCapacity`(진짜 여유)로 교체하고 `space:` 로그 추가 (TROUBLESHOOTING 신규, VERIFICATION 5.4절) |
+| 2026-12-10 | 실기기 SIGKILL의 진짜 원인 후보 확정: **`devicectl --console` 디버그 세션**. 콘솔 없이 띄우면 여유 14.6GB·메모리 3.4GB에서 176.6초 완주(전처리 0.2 + 분리 1.4 + **모델 로드 172** + 디코딩 3.1). `DebugLog`(파일 로그) 추가, `-whispeep.reset-model-cache`·`-whispeep.allow-low-space` 훅 추가 (TROUBLESHOOTING 신규, VERIFICATION 5.4절) |
+| 2026-12-10 | **녹음 손실 버그**: 9분 회의가 38초로 저장됐는데 길이는 590초로 기록. `AudioRecorder.stop()`이 벽시계로 길이를 계산 — 세션 중단·인코더 에러로 녹음기가 멈춰도 타이머는 계속 갔다. 파일에서 길이를 읽고, 중단 알림·인코더 에러를 관찰해 시계를 멈추도록 수정 (TROUBLESHOOTING "녹음" 절 신설) |
+| 2026-12-10 | 마지막 발화가 파일 길이를 넘던 문제: WhisperKit 증분 로더가 마지막 윈도우를 0으로 채우고 Whisper가 그 위에 문장을 지어냄(38.03초 파일 → 50.88초 발화). `merge(audioDuration:)`로 클램프 (TROUBLESHOOTING 신규) |
+| 2026-12-10 | **백그라운드 녹음 불가**: `INFOPLIST_KEY_UIBackgroundModes = audio`는 Xcode 자동 생성 키 목록에 없어 빌드된 Info.plist에서 조용히 빠졌다 → 화면 잠금 시 서스펜드되어 38초에서 녹음이 끊김. `Config/Info.plist`를 실제 파일로 만들고 `INFOPLIST_FILE`로 연결(자동 생성 키는 병합 유지). `Whispeep/` 안에 두면 동기화 폴더가 리소스로도 복사해 빌드가 깨지므로 `Config/`에 둔다 |
+| 2026-12-10 | **라이브 액티비티 + 다이내믹 아일랜드**: 위젯 확장 타깃 `WhispeepWidget` 신설. 경과 시간은 `Text(timerInterval:)`로 시스템이 그려 앱이 초당 update를 보내지 않는다(시작·일시정지·재개·종료만 push). `Shared/RecordingActivityAttributes.swift`를 앱·위젯 양쪽 Sources에 넣어 스키마 공유. `Config/Info.plist`에 `NSSupportsLiveActivities`, `Config/WhispeepWidget-Info.plist`에 위젯 진입점. 앱 시작 시 남은 액티비티 정리 (README 기능표·구조, ARCHITECTURE 파일 지도) |
+| 2026-12-10 | 라이브 액티비티 디자인 2차: 병아리(`ChickGlyph`)를 카드에 넣고 크림+호박 팔레트로 교체. 앱의 톱니 실루엣은 30pt에서 왕관처럼 보여 **둥근 몸통으로 단순화**하고 일시정지 시 눈을 감게 했다. 도형(`ChickBodyShape`/`ChickBeakShape`)은 `Shared/ChickShapes.swift`로 이동해 앱·위젯이 공유. `Scripts/render-activity.sh` 추가 — `RecordingActivityViews.swift`가 ActivityKit을 import하지 않는 덕에 맥에서 PNG로 렌더해 기기 왕복 없이 확인한다 (README 미리보기 절) |
 
 새 항목은 **맨 아래에** 추가한다(최신이 아래). 한 줄에 하나씩, 무엇이 바뀌었는지 구체적으로.
 

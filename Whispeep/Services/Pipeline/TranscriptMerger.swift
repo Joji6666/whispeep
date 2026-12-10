@@ -63,7 +63,8 @@ enum TranscriptMerger {
         rmsEnergies: [Float] = [],
         rmsFrameDuration: TimeInterval = 0.1,
         suggestedNamesBySpeakerId: [String: String] = [:],
-        maxPauseGap: TimeInterval = TranscriptMerger.maxPauseGap
+        maxPauseGap: TimeInterval = TranscriptMerger.maxPauseGap,
+        audioDuration: TimeInterval? = nil
     ) -> [DiarizedUtterance] {
         guard !sttSegments.isEmpty else { return [] }
 
@@ -80,6 +81,18 @@ enum TranscriptMerger {
                 let trimmed = cleanText(piece.text)
                 guard !trimmed.isEmpty else { continue }
 
+                // WhisperKit의 증분 로더는 마지막 30초 윈도우를 0으로 채우고, Whisper는
+                // 그 무음 위에 문장을 지어낸다. 실측: 38.03초 파일에서 50.88초에 끝나는
+                // 발화가 나왔다. 오디오 길이를 넘는 구간은 존재하지 않는 소리다.
+                var start = piece.startTime
+                var end = piece.endTime
+                if let audioDuration, audioDuration > 0 {
+                    guard start < audioDuration - 0.05 else { continue }
+                    end = min(end, audioDuration)
+                    start = min(start, end)
+                }
+                guard end > start else { continue }
+
                 let suggested = suggestedNamesBySpeakerId[piece.speakerId]
                 rawItems.append(
                     DiarizedUtterance(
@@ -87,8 +100,8 @@ enum TranscriptMerger {
                         speakerName: suggested ?? DiarizedUtterance.defaultDisplayName(for: piece.speakerId),
                         suggestedName: suggested,
                         text: trimmed,
-                        startTime: piece.startTime,
-                        endTime: piece.endTime
+                        startTime: start,
+                        endTime: end
                     )
                 )
             }

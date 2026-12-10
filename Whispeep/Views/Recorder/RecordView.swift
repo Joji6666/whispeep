@@ -84,6 +84,7 @@ struct RecordView: View {
             if !models.isReady { models.refresh() }
             #if DEBUG
             await runDemoIfRequested()
+            await startRecordingIfRequested()
             #endif
         }
         .onChange(of: recorder.levels) { _, newLevels in
@@ -91,6 +92,9 @@ struct RecordView: View {
         }
         .onDisappear {
             if recorder.isRecording { recorder.cancel() }
+            // 시트가 닫히면 녹음이 끝난 것이다. 액티비티를 남기면 잠금화면에
+            // "녹음 중"이 계속 떠서 거짓말이 된다.
+            RecordingLiveActivity.shared.end()
         }
     }
 
@@ -300,6 +304,7 @@ struct RecordView: View {
         } else {
             recorder.pause()
         }
+        RecordingLiveActivity.shared.setPaused(recorder.isPaused)
     }
 
     private func begin() async {
@@ -308,6 +313,7 @@ struct RecordView: View {
         captions.removeAll()
         do {
             try await recorder.start()
+            RecordingLiveActivity.shared.start(at: Date())
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -346,6 +352,19 @@ struct RecordView: View {
 
 #if DEBUG
 extension RecordView {
+    /// `-whispeep.auto-record` starts a real recording without touching the screen.
+    ///
+    /// It exists for one question that cannot be answered any other way from the
+    /// command line: does recording survive the app going to the background? Locking
+    /// the screen needs a human, but backgrounding is the same suspension path — so
+    /// this hook starts a recording, `devicectl` opens another app, and the audio
+    /// file's size tells us whether it kept growing.
+    private func startRecordingIfRequested() async {
+        guard ProcessInfo.processInfo.arguments.contains("-whispeep.auto-record") else { return }
+        guard !recorder.isRecording else { return }
+        await begin()
+    }
+
     /// `-recorder-demo` opens the sheet in a fake "listening" state so the layout
     /// can be checked (and screenshotted) without a microphone.
     private func runDemoIfRequested() async {
