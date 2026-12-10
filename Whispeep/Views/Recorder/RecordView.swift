@@ -10,6 +10,10 @@ struct RecordView: View {
     @StateObject private var recorder = AudioRecorder()
     @State private var errorMessage: String?
     @State private var startedAt = Date()
+    /// 녹음을 **마쳐서** 시트를 떠났는지. 마친 경우엔 잠금화면 카드를 지우지 않고
+    /// 분석 단계로 넘겨준다 — 지웠다가 곧바로 다시 만들면 카드가 깜빡이고,
+    /// 그 사이에 폰을 잠그면 분석이 도는데도 잠금화면이 비어 있게 된다.
+    @State private var handedOffToProcessing = false
 
     /// Smoothed microphone level, 0...1. Drives the orb and the chick.
     @State private var level: Double = 0
@@ -93,8 +97,11 @@ struct RecordView: View {
         .onDisappear {
             if recorder.isRecording { recorder.cancel() }
             // 시트가 닫히면 녹음이 끝난 것이다. 액티비티를 남기면 잠금화면에
-            // "녹음 중"이 계속 떠서 거짓말이 된다.
-            RecordingLiveActivity.shared.end()
+            // "녹음 중"이 계속 떠서 거짓말이 된다. 단, 분석으로 넘긴 경우는
+            // `ProcessingService`가 같은 카드를 이어받는다.
+            if !handedOffToProcessing {
+                RecordingLiveActivity.shared.end()
+            }
         }
     }
 
@@ -333,6 +340,7 @@ struct RecordView: View {
             return
         }
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        handedOffToProcessing = true
 
         let title = "\(TimeText.timeOfDay(Date())) 녹음"
         let recording = Recording(

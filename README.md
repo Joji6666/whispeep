@@ -28,7 +28,8 @@ Whispeep은 서버에 아무것도 보내지 않습니다. 음성 인식(Whisper
 | 말속도 변화 감지 | 발화 시간 대비 음절 수(CPS) · WPM, 평균의 1.35배 이상 강조 |
 | 가벼운 볼륨 보정 | 화자별 평균 RMS 비교 후 재생 게인 0.78~1.0 |
 | 배경 녹음 | 화면 잠금·백그라운드에서도 계속 녹음(`UIBackgroundModes: audio`) |
-| 라이브 액티비티 | 잠금화면·다이내믹 아일랜드에 녹음 상태와 경과 시간(위젯 확장) |
+| 배경 분석 | 잠금화면에서도 분석이 계속 돎 — 분석 중에만 무음 재생으로 세션 유지 |
+| 라이브 액티비티 | 잠금화면·다이내믹 아일랜드에 녹음/분석 상태와 단계·경과 시간(위젯 확장) |
 | 저장 | SwiftData(녹음/대화록) + JSON(목소리 지문), 오디오는 Application Support |
 
 무거운 음성 분리(Speech Separation)나 온디바이스 LLM 요약은 PRD에 따라 의도적으로 넣지 않았습니다.
@@ -90,6 +91,7 @@ xcrun simctl launch <UDID> com.whispeep.app -whispeep.speakers 2 -demo-audio a.m
 xcrun simctl launch --console-pty <UDID> com.whispeep.app -whispeep.debug-speakers    # 화자 병합 판정 로그
 xcrun simctl launch --console-pty <UDID> com.whispeep.app -whispeep.debug-timing      # 단계별 소요 시간
 xcrun simctl launch <UDID> com.whispeep.app -show-recorder -whispeep.auto-record     # 녹음을 자동 시작(백그라운드 검증용)
+xcrun simctl launch <UDID> com.whispeep.app -whispeep.auto-analyze                   # 최근 녹음을 즉시 분석(잠금화면 검증용)
 xcrun simctl launch <UDID> com.whispeep.app -whispeep.reset-model-cache              # Core ML 캐시 전부 삭제
 xcrun simctl launch <UDID> com.whispeep.app -whispeep.allow-low-space                # 저장 공간 가드 무시(실측용)
 ```
@@ -105,7 +107,7 @@ SIGKILL처럼 보인다([TROUBLESHOOTING.md](Docs/TROUBLESHOOTING.md)). 로그�
 
 ```bash
 Scripts/render-activity.sh /tmp/activity
-open /tmp/activity    # lock_recording.png, island_expanded.png, chick_sizes_light.png …
+open /tmp/activity    # lock_recording.png, lock_processing.png, island_expanded.png …
 ```
 
 ### 검증용 픽스처
@@ -128,7 +130,7 @@ Whispeep/
   Core/           AppTheme(색·타이포), TimeText
   Models/         TranscriptModels(발화·침묵·말속도), Recording(SwiftData)
   Services/
-    Audio/        AudioRecorder, AudioPreprocessor, PlaybackController, RecordingLiveActivity
+    Audio/        AudioRecorder, AudioPreprocessor, PlaybackController, RecordingLiveActivity, BackgroundKeepAlive
     Model/        ModelManager(다운로드·무결성 검사)
     Pipeline/     ProcessingService, TranscriptMerger, TranscriptEditor, SpeakerRefiner
     Storage/      VoiceprintStore

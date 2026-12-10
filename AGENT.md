@@ -192,6 +192,8 @@ git push                # LFS 업로드는 push 시점에 일어난다
 | 2026-12-10 | **백그라운드 녹음 불가**: `INFOPLIST_KEY_UIBackgroundModes = audio`는 Xcode 자동 생성 키 목록에 없어 빌드된 Info.plist에서 조용히 빠졌다 → 화면 잠금 시 서스펜드되어 38초에서 녹음이 끊김. `Config/Info.plist`를 실제 파일로 만들고 `INFOPLIST_FILE`로 연결(자동 생성 키는 병합 유지). `Whispeep/` 안에 두면 동기화 폴더가 리소스로도 복사해 빌드가 깨지므로 `Config/`에 둔다 |
 | 2026-12-10 | **라이브 액티비티 + 다이내믹 아일랜드**: 위젯 확장 타깃 `WhispeepWidget` 신설. 경과 시간은 `Text(timerInterval:)`로 시스템이 그려 앱이 초당 update를 보내지 않는다(시작·일시정지·재개·종료만 push). `Shared/RecordingActivityAttributes.swift`를 앱·위젯 양쪽 Sources에 넣어 스키마 공유. `Config/Info.plist`에 `NSSupportsLiveActivities`, `Config/WhispeepWidget-Info.plist`에 위젯 진입점. 앱 시작 시 남은 액티비티 정리 (README 기능표·구조, ARCHITECTURE 파일 지도) |
 | 2026-12-10 | 라이브 액티비티 디자인 2차: 병아리(`ChickGlyph`)를 카드에 넣고 크림+호박 팔레트로 교체. 앱의 톱니 실루엣은 30pt에서 왕관처럼 보여 **둥근 몸통으로 단순화**하고 일시정지 시 눈을 감게 했다. 도형(`ChickBodyShape`/`ChickBeakShape`)은 `Shared/ChickShapes.swift`로 이동해 앱·위젯이 공유. `Scripts/render-activity.sh` 추가 — `RecordingActivityViews.swift`가 ActivityKit을 import하지 않는 덕에 맥에서 PNG로 렌더해 기기 왕복 없이 확인한다 (README 미리보기 절) |
+| 2026-12-10 | **잠금화면에서 분석이 멈추던 문제**: `UIBackgroundModes: audio`는 오디오를 재생·녹음하는 동안만 유효한데, 녹음이 끝나면 `AudioRecorder.reset()`이 세션을 반납해 분석이 서스펜드 대상이 됐다. `BackgroundKeepAlive`(무음 `AVAudioSourceNode` + `.mixWithOthers` + `beginBackgroundTask`)를 분석 구간에만 걸어 해결. 실기기 백그라운드 244초 완주(모델 로드 222초), `backgroundTimeRemaining`이 내내 `무제한` (TROUBLESHOOTING 신규, README 기능표) |
+| 2026-12-10 | 라이브 액티비티를 **분석 단계까지** 확장: 녹음→분석은 한 세션이라 카드를 지우지 않고 `isProcessing`/`stageTitle`만 갈아끼운다(문구 "분석 중 · 받아쓰기", 타이머는 단계 시작부터 다시 셈). `ProcessingService.onStageChange` 클로저로 배선해 파이프라인이 ActivityKit을 모르게 유지. `-whispeep.auto-analyze` 훅 추가(사람 손 없이 잠금화면 검증) |
 
 새 항목은 **맨 아래에** 추가한다(최신이 아래). 한 줄에 하나씩, 무엇이 바뀌었는지 구체적으로.
 

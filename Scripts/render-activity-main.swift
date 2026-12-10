@@ -52,6 +52,19 @@ func run() {
         "lock_paused", 340, 70, bg: Color(white: 0.22)
     )
 
+    // 녹음이 끝나고 분석으로 넘어간 상태. 타이머는 분석 시작부터 새로 센다.
+    shot(
+        LockScreenRecordingView(
+            startedAt: Date().addingTimeInterval(-42),
+            pausedAt: nil,
+            isProcessing: true,
+            stageTitle: "받아쓰기"
+        )
+        .background(card)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous)),
+        "lock_processing", 340, 70, bg: Color(white: 0.22)
+    )
+
     shot(
         HStack(spacing: 18) {
             ChickGlyph(size: 30)
@@ -82,11 +95,37 @@ func run() {
             .padding(.horizontal, 14)
             .padding(.top, 10)
             Spacer(minLength: 0)
-            IslandStatusRow(paused: false, detail: "화면이 잠겨도 계속 녹음합니다")
+            IslandStatusRow(
+                paused: false,
+                status: "녹음 중",
+                detail: "화면이 잠겨도 계속 녹음합니다"
+            )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
         },
         "island_expanded", 370, 92, bg: .black
+    )
+
+    shot(
+        VStack(spacing: 0) {
+            HStack {
+                IslandChick(paused: false, size: 26)
+                Spacer()
+                IslandTimer(
+                    startedAt: Date().addingTimeInterval(-42),
+                    pausedAt: nil,
+                    size: 20,
+                    maxWidth: nil
+                )
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            Spacer(minLength: 0)
+            IslandStatusRow(paused: false, status: "분석 중", detail: "받아쓰기")
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+        },
+        "island_processing", 370, 92, bg: .black
     )
 
     shot(

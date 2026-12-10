@@ -20,8 +20,24 @@ enum RecordingActivityStyle {
 struct LockScreenRecordingView: View {
     var startedAt: Date
     var pausedAt: Date?
+    /// 녹음이 끝나고 분석 중인지. 같은 카드를 그대로 쓰고 문구만 바꾼다 —
+    /// 녹음과 분석은 한 세션이라 카드가 끊기면 오히려 멈춘 것처럼 보인다.
+    var isProcessing: Bool = false
+    var stageTitle: String?
 
     private var isPaused: Bool { pausedAt != nil }
+
+    private var statusText: String {
+        if isProcessing { return "분석 중" }
+        return isPaused ? "일시정지" : "녹음 중"
+    }
+
+    /// 분석 중에는 단계 이름이 곧 설명이다. "화면이 잠겨도 계속 녹음합니다" 같은
+    /// 안내는 녹음 중에만 의미가 있다.
+    private var detailText: String? {
+        if isProcessing { return stageTitle }
+        return nil
+    }
 
     var body: some View {
         HStack(spacing: 13) {
@@ -34,12 +50,21 @@ struct LockScreenRecordingView: View {
 
                 HStack(spacing: 5) {
                     StatusDot(isPaused: isPaused, size: 6, onLight: true)
-                    Text(isPaused ? "일시정지" : "녹음 중")
+                    Text(statusText)
                         .font(.system(size: 12, weight: .medium, design: .rounded))
                         .foregroundStyle(
                             isPaused ? RecordingActivityStyle.inkSecondary
                                      : RecordingActivityStyle.amberDeep
                         )
+                    if let detailText {
+                        Text("·")
+                            .font(.system(size: 12))
+                            .foregroundStyle(RecordingActivityStyle.inkSecondary.opacity(0.5))
+                        Text(detailText)
+                            .font(.system(size: 12, design: .rounded))
+                            .foregroundStyle(RecordingActivityStyle.inkSecondary)
+                            .lineLimit(1)
+                    }
                 }
             }
 
@@ -111,12 +136,13 @@ struct IslandTimer: View {
 
 struct IslandStatusRow: View {
     var paused: Bool
+    var status: String
     var detail: String
 
     var body: some View {
         HStack(spacing: 5) {
             StatusDot(isPaused: paused, size: 6, onLight: false)
-            Text(paused ? "일시정지" : "녹음 중")
+            Text(status)
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
             Text("·")

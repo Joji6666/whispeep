@@ -42,6 +42,20 @@ enum ProcessingStage: Equatable {
         default: return false
         }
     }
+
+    /// 잠금화면 카드용 짧은 이름. 카드에서는 "분석 중 · 받아쓰기"처럼 붙으므로
+    /// `title`의 "~ 중"을 떼고 쓴다.
+    var shortTitle: String {
+        switch self {
+        case .idle: return "대기"
+        case .preparing: return "준비"
+        case .diarizing: return "목소리 구분"
+        case .transcribing: return "받아쓰기"
+        case .assembling: return "정리"
+        case .done: return "완료"
+        case .failed: return "실패"
+        }
+    }
 }
 
 /// Runs the whole on-device pipeline: preprocess → diarize → transcribe → merge.
@@ -64,11 +78,16 @@ final class ProcessingService: ObservableObject {
     private var diarizer: DiarizerManager?
     private var diarizerModels: DiarizerModels?
 
+    /// 단계가 바뀔 때마다 알린다. 잠금화면 카드가 이걸 받아 문구를 갱신한다.
+    /// `ProcessingService`가 ActivityKit을 직접 알지 않게 하려고 클로저로 둔다.
+    var onStageChange: ((ProcessingStage) -> Void)?
+
     /// Stage changes always restamp the clock, so the UI can never show a timer
     /// left over from the previous stage.
     private func setStage(_ newStage: ProcessingStage) {
         stage = newStage
         stageStartedAt = Date()
+        onStageChange?(newStage)
     }
 
     // MARK: - Public
@@ -81,7 +100,15 @@ final class ProcessingService: ObservableObject {
     ) async throws -> TranscriptDocument {
         guard !isRunning else { throw PipelineError.busy }
         isRunning = true
-        defer { isRunning = false }
+
+        // 분석이 도는 동안 오디오 세션을 살려둔다. 이게 없으면 화면을 잠그는 순간
+        // 앱이 서스펜드되고, 모델 로드(콜드 172초)가 그 자리에서 멈춘다.
+        BackgroundKeepAlive.shared.begin("분석")
+
+        defer {
+            isRunning = false
+            BackgroundKeepAlive.shared.end("분석")
+        }
 
         do {
             return try await run(

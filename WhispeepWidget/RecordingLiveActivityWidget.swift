@@ -9,9 +9,12 @@ import WidgetKit
 struct RecordingLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RecordingActivityAttributes.self) { context in
+            let processing = context.state.isProcessing ?? false
             LockScreenRecordingView(
                 startedAt: context.state.startedAt,
-                pausedAt: context.state.pausedAt
+                pausedAt: context.state.pausedAt,
+                isProcessing: processing,
+                stageTitle: context.state.stageTitle
             )
             .background(
                 LinearGradient(
@@ -29,6 +32,11 @@ struct RecordingLiveActivityWidget: Widget {
             .activitySystemActionForegroundColor(RecordingActivityStyle.ink)
         } dynamicIsland: { context in
             let paused = context.state.pausedAt != nil
+            let processing = context.state.isProcessing ?? false
+            let status = processing ? "분석 중" : (paused ? "일시정지" : "녹음 중")
+            let detail = processing
+                ? (context.state.stageTitle ?? "")
+                : (paused ? "재개하면 이어서 기록합니다" : "화면이 잠겨도 계속 녹음합니다")
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     IslandChick(paused: paused, size: 26)
@@ -46,7 +54,8 @@ struct RecordingLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     IslandStatusRow(
                         paused: paused,
-                        detail: paused ? "재개하면 이어서 기록합니다" : "화면이 잠겨도 계속 녹음합니다"
+                        status: status,
+                        detail: detail
                     )
                     .padding(.horizontal, 6)
                     .padding(.bottom, 2)
